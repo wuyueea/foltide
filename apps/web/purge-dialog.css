@@ -1,0 +1,26 @@
+.purge-dialog.restore-dialog { width:min(436px,calc(100% - 24px)); }
+.purge-dialog, .purge-status { --on-destructive:var(--background); }
+.purge-dialog .restore-shell > header, .purge-dialog .restore-message, .purge-status {
+  display:flex; gap:var(--space-sm); align-items:center;
+}
+.purge-dialog .restore-shell > header { justify-content:space-between; border:0; padding-bottom:0; }
+.purge-dialog .restore-shell > footer { border:0; padding-top:var(--space-sm); }
+.purge-dialog h2 { font-size:17px; font-weight:620; }
+.purge-dialog .restore-message svg { flex:none; }
+.purge-dialog .restore-body { font-size:14px; line-height:1.55; }
+.purge-dialog details { margin-top:var(--space-xs); }
+.purge-dialog summary { color:var(--secondary); cursor:pointer; padding-block:var(--space-xs); }
+.purge-dialog bdi { display:block; color:var(--muted-foreground); font-size:var(--copy-size); }
+.purge-dialog .purge-warning { color:var(--destructive); margin:var(--space-sm) 0 0; }
+.purge-status {
+  position:fixed; z-index:10; bottom:var(--space-md); right:var(--space-md);
+  max-width:calc(100vw - 2 * var(--space-md)); padding:var(--space-sm) var(--space-md);
+  border:var(--line); border-radius:var(--radius); background:var(--card); box-shadow:var(--shadow);
+  font-size:var(--copy-size); flex-wrap:wrap; overflow-wrap:anywhere;
+}
+.purge-status[role=alert] { color:var(--destructive); }
+.purge-status .restore-controls { margin-left:auto; color:var(--foreground); }
+.purge-status .destructive { background:var(--destructive); color:var(--on-destructive,white); }
+@media (height < 300px) {
+  .purge-dialog .restore-shell > footer { position:sticky; bottom:0; }
+}

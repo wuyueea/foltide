@@ -1,0 +1,30 @@
+/* Web surfaces. Keep the quick window's density and elevation independent. */
+body {
+  --selection:color-mix(in srgb,var(--ring) 9%,var(--background));
+  --row-current:color-mix(in srgb,var(--ring) 7%,var(--background));
+  --row-selected:color-mix(in srgb,var(--ring) 13%,var(--background));
+  --stroke:color-mix(in srgb,var(--ring) 38%,var(--background));
+  --focus-border:color-mix(in srgb,var(--ring) 72%,var(--background));
+  --focus-glow:0 0 0 3px var(--selection);
+  --shadow:0 1px 2px #1821260f;
+  --floating-shadow:0 8px 28px #1821261a, 0 2px 6px #1821260d;
+  --dialog-shadow:0 16px 56px #0c242d26, 0 2px 8px #0c242d10;
+  font-weight:425; line-height:1.45; font-variant-numeric:tabular-nums;
+  -webkit-font-smoothing:antialiased;
+}
+[data-mode=dark] body {
+  --shadow:0 1px 2px #00000038;
+  --floating-shadow:0 8px 28px #00000059, 0 2px 6px #00000030;
+  --dialog-shadow:0 18px 64px #00000066, 0 2px 8px #00000038;
+}
+* { scrollbar-width:thin; scrollbar-color:var(--border) transparent }
+::selection { background:var(--stroke); color:var(--foreground) }
+input, textarea { caret-color:var(--ring) }
+:where(input:not([type=checkbox],[type=radio]),textarea,select):not(:where(.home-search,.scope-search,.find-collection) input):focus-visible {
+  outline:none;
+  border-color:var(--focus-border);
+  box-shadow:var(--focus-glow);
+}
+@media (forced-colors:active) {
+  :where(input,textarea,select):focus-visible { outline:2px solid Highlight }
+}

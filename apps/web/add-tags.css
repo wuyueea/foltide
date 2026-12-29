@@ -1,0 +1,56 @@
+.collection-dialog.add-tags {
+  --pad: 19px;
+  width: min(430px, 100vw - 24px);
+  border-radius: 16px;
+  line-height: 1.45;
+}
+.add-tags .collection-title { padding-block: var(--pad) 0; min-height: 52px; }
+.add-tags .collection-title h2 { font-size: 18px; font-weight: 610; }
+.add-tags .collection-title .icon { width: 33px; height: 33px; margin: 0; }
+.add-tags-body { min-height: 0; overflow: auto; padding-inline: var(--pad); }
+.add-tags-body p {
+  margin: 5px 0 16px;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.add-tags-body [role=alert] { color: var(--destructive); }
+.add-tags-entry, .add-tags-suggestions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+}
+.add-tags-entry {
+  padding: 6px 7px; border: 1px solid var(--input); border-radius: 8px; cursor: text;
+}
+.add-tags-entry:focus-within {
+  border-color: var(--ring); box-shadow: 0 0 0 3px var(--selection);
+}
+.add-tags-entry input {
+  flex: 1 1 105px; min-width: 0; height: 26px; padding: 2px 4px; font-size: 13px;
+  background: transparent; border: none; outline: none; box-shadow: none;
+}
+.add-tags-suggestions { margin-block: 15px; }
+.add-tags-body button {
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 26px;
+  padding: 0 8px; border-radius: 6px; border: 1px solid var(--border);
+  color: var(--secondary); font-size: 12px; font-weight: 500; overflow-wrap: anywhere;
+}
+.add-tags-entry button, .add-tags-suggestions :is([aria-pressed=true], .confirm-tag) {
+  background: var(--selection); color: var(--ring);
+  border-color: color-mix(in srgb, var(--ring) 38%, var(--card));
+}
+.add-tags-body button:enabled:hover { background: var(--muted); border-color: var(--ring); }
+.add-tags-body button :is(svg, small) { flex: none; }
+.add-tags-entry small {
+  background: var(--primary); color: var(--primary-foreground);
+  border-radius: 4px; padding: 1px 4px; font-size: 10px; line-height: 14px;
+}
+.add-tags-actions {
+  display: flex; justify-content: flex-end; gap: 8px; flex: none; padding: 0 var(--pad) var(--pad);
+}
+.add-tags-actions .plain { border: 1px solid var(--border); }
+.add-tags-actions button { height: 34px; padding-inline: 11px; border-radius: 8px; font-size: 13px; }
+@media (max-height: 460px) {
+  .add-tags-actions { padding-block: 9px 12px; border-top: 1px solid var(--divider); }
+  .add-tags .collection-title { padding-top: 10px; min-height: 43px; }
+}

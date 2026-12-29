@@ -1,0 +1,40 @@
+.write-control b {
+  min-width: 18px; padding: 0 4px; border-radius: 10px; font-size: 12px; line-height: 18px;
+  color: var(--ring); background: var(--selection);
+}
+.write-control b[data-error="true"] { color: var(--card); background: var(--destructive); }
+aside { scroll-padding-block: calc(var(--toolbar) + 6px) 10px; }
+aside .inspector-title { position: sticky; top: 0; background: var(--sidebar); z-index: 1; }
+.edit-toggle { color: var(--secondary); }
+.inspector-title button { flex: none; }
+.edit-error, .experiment-body [role=alert] { color: var(--destructive); }
+.edit-field p.edit-error { margin-top: 8px; font-size: 12px; line-height: 18px; }
+.version-choice { margin-top: 6px; padding: 8px; background: var(--muted); border-radius: var(--radius); font-size: 13px; line-height: 19px; }
+.version-choice p { color: var(--secondary); font-size: 12px; }
+.version-choice p[role=alert] { color: var(--destructive); }
+.version-choice > div:first-of-type { margin: 4px 0; max-height: 108px; overflow: auto; }
+.draft-notice, .draft-entry {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  text-align: left; padding: 8px 10px; border-radius: var(--radius); font-size: 13px;
+}
+.draft-notice { margin-bottom: 10px; }
+.draft-notice, .draft-entry:enabled:hover { background: var(--selection); }
+.draft-notice span:last-child, .draft-entry span:last-child { color: var(--ring); flex: none; }
+.draft-entry:disabled { cursor: not-allowed; opacity: .7; }
+.experiment-body { overflow: auto; padding: 0 var(--pad) 20px; }
+.experiment-body > label { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.experiment-body label select { min-width: 0; flex: 1; }
+.experiment-body .compare-tab { display: inline-flex; align-items: center; gap: 4px; color: var(--ring); margin: 4px 10px 4px 0; }
+.experiment-body .compare-tab:hover { text-decoration: underline; }
+.experiment-body h3 { padding: 14px 0 6px; margin-top: 14px; border-top: 1px solid var(--divider); font-weight: 600; }
+.write-record { margin-top: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.submission-notice {
+  padding: 8px 10px; margin-bottom: 10px; font-size: 13px;
+  background: var(--selection); border-radius: var(--radius);
+}
+.recover-edit {
+  display: flex; align-items: center; gap: 12px; width: max-content; max-width: 100%;
+  padding: 4px 6px 4px 14px; background: var(--card); border: 1px solid var(--divider);
+  border-radius: var(--radius); box-shadow: 0 4px 20px rgb(0 0 0 / .16); font-size: 13px;
+}
+.recover-edit button { color: var(--ring); flex: none; font-weight: 600; }

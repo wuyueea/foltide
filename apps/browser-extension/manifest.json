@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Foltide",
+  "version": "0.1.0",
+  "description": "收藏当前页或将链接放入本机 Foltide 收集箱。",
+  "incognito": "not_allowed",
+  "permissions": ["activeTab", "contextMenus", "storage", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {
+    "default_title": "收藏到 Foltide",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:*; base-uri 'none'; form-action 'none'"
+  }
+}

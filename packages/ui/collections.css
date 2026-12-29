@@ -1,0 +1,42 @@
+[data-color="neutral"] { --collection-ink: var(--secondary); }
+[data-color="pine"] { --collection-ink: #00745e; }
+[data-color="blue"] { --collection-ink: #2861bb; }
+[data-color="purple"] { --collection-ink: #7548ae; }
+[data-color="rose"] { --collection-ink: #b43762; }
+[data-color="amber"] { --collection-ink: #965709; }
+[data-color="slate"] { --collection-ink: #296b7b; }
+[data-mode="dark"] [data-color="pine"] { --collection-ink: #6ed9bc; }
+[data-mode="dark"] [data-color="blue"] { --collection-ink: #93bfff; }
+[data-mode="dark"] [data-color="purple"] { --collection-ink: #cdb0ff; }
+[data-mode="dark"] [data-color="rose"] { --collection-ink: #ff9cbb; }
+[data-mode="dark"] [data-color="amber"] { --collection-ink: #f6be70; }
+[data-mode="dark"] [data-color="slate"] { --collection-ink: #87ceda; }
+.collection-mark { color: var(--collection-ink); }
+[data-color="red"] { --collection-ink:#cc244a }
+[data-color="orange"] { --collection-ink:#cc4c0f }
+[data-color="lime"] { --collection-ink:#508104 }
+[data-color="teal"] { --collection-ink:#00847b }
+[data-color="violet"] { --collection-ink:#a72caa }
+[data-mode="dark"] [data-color="red"] { --collection-ink:#ff729a }
+[data-mode="dark"] [data-color="orange"] { --collection-ink:#ff9a45 }
+[data-mode="dark"] [data-color="lime"] { --collection-ink:#b2e546 }
+[data-mode="dark"] [data-color="teal"] { --collection-ink:#39e4d2 }
+[data-mode="dark"] [data-color="violet"] { --collection-ink:#e689fa }
+
+/* The library uses the vivid palette. Keep the lab's original seven swatches. */
+:root:has(.scope-search,.standalone,.c1-editor,.u1-menu) {
+  & [data-color=neutral] { --collection-ink:#495969 }
+  & [data-color=amber] { --collection-ink:#a86704 }
+  & [data-color=pine] { --collection-ink:#00834b }
+  & [data-color=slate] { --collection-ink:#0075b1 }
+  & [data-color=blue] { --collection-ink:#2058dc }
+  & [data-color=purple] { --collection-ink:#7131d0 }
+  & [data-color=rose] { --collection-ink:#c31b73 }
+  &[data-mode=dark] [data-color=neutral] { --collection-ink:#c0cfdf }
+  &[data-mode=dark] [data-color=amber] { --collection-ink:#ffca3b }
+  &[data-mode=dark] [data-color=pine] { --collection-ink:#52e799 }
+  &[data-mode=dark] [data-color=slate] { --collection-ink:#51d2ff }
+  &[data-mode=dark] [data-color=blue] { --collection-ink:#79a7ff }
+  &[data-mode=dark] [data-color=purple] { --collection-ink:#bb94ff }
+  &[data-mode=dark] [data-color=rose] { --collection-ink:#ff84c5 }
+}

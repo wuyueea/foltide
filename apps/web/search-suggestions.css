@@ -1,0 +1,40 @@
+.scope-search .search-range {
+  display:flex; align-items:center; gap:4px; border-radius:4px; max-width:33%; height:22px; padding:0 5px;
+  color:var(--ring); background:var(--selection); font-size:12px; margin:0;
+}
+.search-range svg { flex:none }
+.scope-search .search-range .truncate, .search-suggestions .truncate { display:block }
+.suggestion-position {
+  z-index:96; max-width:calc(100vw - 18px); width:max(330px,var(--anchor-width)); outline:none;
+}
+.search-suggestions {
+  max-height:min(390px,var(--available-height,380px)); display:flex; flex-direction:column; overflow:hidden; outline:none;
+  background:var(--card); color:var(--foreground); border:1px solid var(--border);
+  border-radius:var(--radius-lg); box-shadow:var(--floating-shadow); font-size:13px; text-align:left;
+}
+.suggestion-hint {
+  display:flex; align-items:center; justify-content:space-between; flex:none; gap:8px;
+  color:var(--muted-foreground); height:33px; padding:0 13px; font-size:12px; white-space:nowrap;
+}
+.suggestion-hint:last-child { height:37px; background:var(--sidebar); border-top:1px solid var(--border) }
+.suggestion-hint button {
+  display:inline-flex; align-items:center; height:26px; gap:4px; color:var(--ring);
+  margin:0; padding:0 6px; border-radius:var(--radius-sm);
+}
+.suggestion-hint button:hover { background:var(--hover) }
+.search-suggestions [role=listbox] { min-height:0; overflow:auto; scrollbar-width:thin; padding:0 5px 5px; overscroll-behavior:contain }
+.search-suggestions [role=option] {
+  display:flex; align-items:center; gap:10px; padding:6px 9px; min-height:34px; line-height:18px;
+  border-radius:var(--radius); cursor:pointer;
+}
+.search-suggestions [role=option][aria-selected=true] { background:var(--selection); color:var(--ring) }
+.search-suggestions [role=option] > span.truncate, .suggestion-text { flex:1; min-width:0 }
+.search-suggestions .site { width:24px; height:24px; flex:none }
+.search-suggestions strong { display:block; font-weight:530 }
+.search-suggestions small, .search-suggestions [role=option] > svg { display:block; font-size:12px; color:var(--muted-foreground) }
+.search-suggestions mark { background:#fce8b9; color:#44301e; border-radius:2px }
+[data-mode=dark] .search-suggestions mark { background:#624e29; color:#ffe4ad }
+.search-suggestions p { color:var(--muted-foreground); padding:20px 8px; text-align:center }
+@media (max-width:550px) {
+  .scope-search .search-range { padding-inline:3px; gap:2px; font-size:12px }
+}

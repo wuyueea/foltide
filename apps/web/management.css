@@ -1,0 +1,117 @@
+.object-menu {
+  position:fixed; z-index:105; width:185px; padding:5px; border:1px solid var(--border);
+  background:var(--card); color:var(--foreground); box-shadow:var(--shadow); border-radius:9px;
+}
+.object-menu button[role=menuitem] {
+  width:100%; height:32px; display:flex; align-items:center; gap:10px; font-size:14px; padding-inline:10px;
+  border-radius:5px; outline-offset:-2px;
+}
+.object-menu button:hover:enabled,.object-menu button:focus-visible { background:var(--hover) }
+.object-menu button[data-danger] { color:var(--destructive); margin-top:4px; border-top:1px solid var(--border) }
+.object-menu button:disabled { color:var(--muted-foreground) }
+
+/* Keep the 3px focus halo inside the scrolling fields, including on short screens. */
+.collection-dialog:is(.tag-editor,.merge-dialog) {
+  width:min(388px,100vw - 38px); padding:20px; border-radius:13px; font-size:13.5px;
+}
+:is(.tag-editor,.merge-dialog) .collection-title { padding:0; height:24px }
+:is(.tag-editor,.merge-dialog) .collection-title .icon { height:28px; width:28px; margin-right:-4px }
+:is(.tag-editor,.merge-dialog) .collection-fields { padding:4px; margin:12px -4px 16px; min-height:0 }
+:is(.tag-editor,.merge-dialog) .collection-footer { padding:0; border:0; gap:8px }
+:is(.tag-editor,.merge-dialog) .collection-footer button {
+  padding-inline:11px; height:31px; font-size:13px; font-weight:520; min-width:0;
+}
+:is(.tag-editor,.merge-dialog) .collection-footer .plain { border:1px solid var(--border) }
+:is(.tag-editor,.merge-dialog) .collection-footer .plain:enabled:not(:hover) { background:var(--background) }
+.tag-editor .tag-name-field {
+  display:flex; align-items:center; gap:7px; height:36px; padding:0 9px; border-radius:7px;
+  background:var(--background); border:1px solid var(--border); cursor:text;
+}
+.tag-name-field span { font-size:14px; font-weight:500; color:var(--ring); opacity:.85 }
+.tag-name-field:focus-within {
+  border-color:color-mix(in srgb,var(--ring) 52%,var(--background)); box-shadow:var(--focus-glow);
+}
+.tag-name-field:has([aria-invalid=true]) { border-color:var(--destructive) }
+.tag-name-field input { flex:1; min-width:0; font-weight:425; padding:0; border:0; background:none }
+.tag-name-field input:focus { outline:none; box-shadow:none }
+@media (forced-colors:active) {
+  .tag-name-field:focus-within { outline:2px solid Highlight }
+}
+.tag-panel { display:flex; flex-direction:column; min-height:0; flex:1 }
+.tag-tools,.tag-tools label,.tag-types,.tag-types button,.manager-tag,.draft-tags,.merge-dialog label {
+  display:flex; align-items:center; gap:6px;
+}
+.tag-tools { margin:0 var(--pad); flex:none; gap:9px }
+.tag-tools .management-search { margin:0; flex:1; min-width:0; height:34px }
+.tag-tools .management-search input { font-size:13.5px }
+.tag-tools label,.tag-tools .plain {
+  height:30px; flex:none; padding-inline:6px; gap:5px; color:var(--secondary); font-size:12.5px; font-weight:490;
+  border-radius:6px; cursor:pointer;
+}
+.tag-controls { display:flex; align-items:center; gap:5px; flex:none }
+.tag-tools .plain { padding-inline:7px }
+.tag-tools label { position:relative }
+.tag-tools select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+.tag-tools label:focus-within { outline:var(--focus-width) solid var(--ring); outline-offset:1px }
+.tag-tools label:hover,.manager-tag:hover,.manager-tag:focus-within { background:var(--hover) }
+.tag-types { flex:none; margin:8px var(--pad) 0; gap:18px; border-bottom:1px solid var(--divider) }
+.tag-types button {
+  height:33px; padding:0 1px; gap:4px; position:relative; color:var(--secondary); font-size:13px; font-weight:500;
+}
+.tag-types button:hover { color:var(--ring) }
+.tag-types button small { color:inherit }
+.tag-types [aria-pressed=true] { color:var(--ring); font-weight:600 }
+.tag-types [aria-pressed=true]::after { content:""; position:absolute; inset:auto 0 0; border-bottom:2px solid }
+.tag-tools [aria-pressed=true],.manager-tag[data-selected=true] {
+  color:var(--ring); background:var(--selection); font-weight:550;
+}
+.manager-tag { border-radius:6px; padding-right:9px; gap:9px }
+.manager-tag button.plain:not(.icon) { min-width:0; flex:1; justify-content:start; gap:5px; padding-inline:9px 0; height:var(--manager-row); font-size:13.5px; font-weight:450 }
+.manager-tag button.plain[aria-pressed] { height:min(36px,var(--manager-row)); padding-inline:12px 6px }
+.manager-tag[data-selected=true] button.plain:not(.icon),.manager-tag[data-selected=true] button small { color:var(--ring); font-weight:590 }
+.tag-panel .manager-tag small { font-size:13px; color:var(--muted-foreground); font-variant-numeric:tabular-nums }
+.manager-tag button.plain.icon { width:25px; height:25px; color:var(--secondary); flex:none }
+.manager-tag button.plain:not(.icon):hover { background:transparent; color:var(--ring) }
+.tag-panel .manager-empty { display:flex; flex-direction:column; align-items:center; gap:10px }
+.tag-panel .manager-empty svg { opacity:.65; stroke-width:1.5 }
+.tag-panel .manager-empty button { color:var(--ring); font-size:13px; padding:3px 8px; border-radius:var(--radius) }
+.tag-panel .manager-empty button:hover { background:var(--selection) }
+.tag-check,.merge-dialog input { accent-color:var(--ring); width:15px; height:15px; flex:none }
+.tag-check { display:grid; place-items:center; margin-right:4px; border:1px solid var(--input); border-radius:4px }
+.manager-tag [aria-pressed=true] .tag-check { border-color:var(--ring); background:var(--ring); color:var(--card) }
+.manager-tag b,.merge-dialog b { color:var(--ring); font-weight:550 }
+.manager-tag small,.merge-dialog small { margin-left:auto; flex:none }
+.collection-footer.tag-batch { gap:5px; padding:10px 12px; font-size:12.5px; flex-wrap:wrap }
+.tag-batch button.plain,.tag-batch button.action { padding-inline:6px; font-size:13px; height:31px; font-weight:520 }
+.tag-batch .plain:first-child { color:var(--ring) }
+.tag-batch .plain:nth-of-type(2):enabled { color:var(--destructive) }
+.tag-batch span { color:var(--secondary); flex:1; white-space:nowrap }
+.draft-tags { flex-wrap:wrap; padding-top:12px }
+.draft-tags span { border-radius:5px; color:var(--ring); background:var(--selection); font-size:13px; padding:4px 7px; overflow-wrap:anywhere }
+.draft-tags small { margin-left:6px; color:var(--secondary) }
+.merge-dialog .collection-fields { font-size:13px; line-height:1.65; color:var(--secondary) }
+.merge-dialog fieldset { margin-block:12px; display:grid; max-height:145px; overflow:auto; min-width:0 }
+.merge-dialog label { min-height:35px; border-radius:6px; padding-inline:8px; cursor:pointer; min-width:0 }
+.merge-dialog label:has(input:checked) { color:var(--ring); background:var(--selection) }
+.merge-dialog label span { min-width:0; overflow-wrap:anywhere }
+.merge-dialog .collection-fields p { text-wrap:balance }
+.merge-dialog .merge-summary { color:var(--secondary) }
+.merge-dialog .merge-summary span { white-space:nowrap }
+.merge-dialog strong { color:var(--ring) }
+@media (max-width:530px) {
+  .tag-controls { gap:2px }
+  .tag-tools label,.tag-tools .plain { padding-inline:4px; gap:3px }
+  .tag-types { gap:13px }
+  .tag-batch span { flex:auto; text-align:right }
+  .tag-batch .plain:nth-of-type(2) { margin-left:auto }
+}
+@media (max-width:415px) {
+  .tag-batch span { min-width:calc(100% - 150px) }
+}
+@media (max-width:358px) {
+  .tag-tools label svg,.tag-tools [aria-pressed=true] svg { display:none }
+}
+@media (max-height:420px) {
+  .tag-types { margin-top:2px }
+  .tag-panel .manager-empty { gap:4px }
+}

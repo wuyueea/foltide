@@ -1,0 +1,20 @@
+.modal-layer { position:fixed; inset:0; z-index:110; pointer-events:none }
+.modal-backdrop,.modal-popup { pointer-events:auto; position:fixed; inset:0 }
+.modal-backdrop { background:var(--backdrop) }
+.modal-backdrop:has(~ :is(.restore-dialog,.settings-dialog,.h2-capture,.edit-dialog)) {
+  background:var(--backdrop-strong);
+}
+.modal-backdrop:has(~ .collection-dialog:is(.object-manager,.c1-editor,.tag-editor,.merge-dialog)) {
+  background:var(--dock-backdrop);
+}
+.modal-backdrop:has(~ :is(.h2-capture,.edit-dialog:not(.pending-panel))) { backdrop-filter:blur(1.5px) }
+.modal-backdrop:has(~ .pending-panel) { background:transparent }
+:where(.modal-popup) { height:fit-content }
+.modal-layer .modal-popup { box-shadow:var(--dialog-shadow); outline:none }
+.modal-popup.destination { overflow:auto; max-height:calc(100dvh - 24px) }
+@media (prefers-reduced-motion:no-preference) {
+  .modal-backdrop { animation:veil-in .14s ease-out }
+  .modal-layer .modal-popup { animation:modal-in .16s cubic-bezier(.2,.75,.2,1) }
+}
+@keyframes veil-in { from {opacity:0} }
+@keyframes modal-in { from {opacity:0; translate:0 4px} }

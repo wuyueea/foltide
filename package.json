@@ -1,0 +1,45 @@
+{
+  "name": "foltide",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.22.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:web": "vite build apps/web --config vite.config.ts",
+    "build:quick": "vite build apps/desktop-app/quick-ui --config vite.config.ts",
+    "restore:desktop": "node -e \"import('./tools/host.mjs').then(m=>m.restoreDesktop())\"",
+    "build:host": "node -e \"import('./tools/host.mjs').then(m=>m.buildHost())\"",
+    "build:desktop": "node -e \"import('./tools/host.mjs').then(m=>m.buildDesktop())\"",
+    "build": "pnpm typecheck && pnpm build:web && pnpm build:quick && pnpm build:host && pnpm build:desktop",
+    "library": "node tools/library.mjs",
+    "test:host": "node tools/test.mjs host",
+    "test:web": "node tools/test.mjs web",
+    "test:extension": "node tools/test.mjs extension",
+    "test:desktop": "pnpm build:quick && pnpm build:desktop && node tools/test.mjs desktop",
+    "test:desktop:fast": "pnpm build:quick && pnpm build:desktop && node tools/test.mjs desktop --test-skip-pattern=便携目录",
+    "test": "pnpm build:quick && pnpm build:desktop && node tools/test.mjs all",
+    "package:portable": "node tools/standalone.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.10.0",
+    "@dnd-kit/core": "6.3.1",
+    "@dnd-kit/utilities": "3.2.2",
+    "@fontsource-variable/geist": "5.3.1",
+    "@formkit/auto-animate": "0.11.0",
+    "lucide-react": "1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-resizable-panels": "4.27.7",
+    "sonner": "2.0.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "playwright": "1.66.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

@@ -1,0 +1,24 @@
+# Invoke only the cancel button of the isolated WinForms process started by the test.
+param([Parameter(Mandatory)][int]$DesktopId,[Parameter(Mandatory)][string]$CancelText)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$element = [System.Windows.Automation.AutomationElement]
+$tree = [System.Windows.Automation.TreeScope]
+$owner = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty,$DesktopId)
+$button = [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+do {
+    foreach ($dialog in $element::RootElement.FindAll($tree::Children,$owner)) {
+        if ($dialog.Current.Name -ne 'Foltide' -or $dialog.Current.IsOffscreen) { continue }
+        $matchesFound = @($dialog.FindAll($tree::Descendants,$button) | Where-Object { $_.Current.Name -eq $CancelText })
+        if ($matchesFound.Count -ne 1) { continue }
+        $cancel = $matchesFound[0]
+        if (!$cancel.Current.IsEnabled -or $cancel.Current.IsOffscreen) { continue }
+        $safe = $cancel.Current.HasKeyboardFocus
+        $cancel.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if (!$safe) { throw 'The default focus was not on Cancel.' }
+        exit 0
+    }
+    Start-Sleep -Milliseconds 100
+} while ([DateTime]::UtcNow -lt $deadline)
+throw 'Isolated exit dialog was not found.'

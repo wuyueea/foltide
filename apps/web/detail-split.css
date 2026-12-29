@@ -1,0 +1,20 @@
+.detail-split { flex:1; min-width:0; min-height:0 }
+.list-pane, .inspector-pane { display:flex; min-width:0; min-height:0 }
+.inspector-host,.inspector-host > [data-base-ui-portal] { display:contents }
+.inspector-pane aside:not([role=dialog]) { width:100%; border-left:0 }
+.bin-shade { position:fixed; inset:0; background:var(--backdrop); z-index:5 }
+.detail-seam { width:5px; position:relative; cursor:col-resize; outline:none }
+.detail-seam::after {
+  content:""; position:absolute; inset:0 2px;
+  background:var(--border); transition:background-color var(--hover-time), inset var(--hover-time);
+}
+.detail-seam:is(:hover,:focus-visible,[data-separator=hover],[data-separator=active])::after {
+  inset-inline:1px; background:var(--ring);
+}
+.detail-seam:focus-visible::after { box-shadow:var(--focus-glow) }
+@media (forced-colors:active) {
+  .detail-seam:focus-visible { outline:2px solid Highlight; outline-offset:-2px }
+}
+@media (height < 300px) {
+  .workspace .detail-split { height:auto !important; overflow:visible !important }
+}
