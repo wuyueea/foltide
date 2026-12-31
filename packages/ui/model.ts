@@ -1,4 +1,10 @@
-export const groupNames = { dev: '开发工具', system: '系统效率', design: '设计资源', ai: 'AI 服务', study: '学习资料', media: '影音娱乐' }
+import { defineMessages } from './i18n'
+
+export const sampleGroupNames=defineMessages({
+  dev:['开发工具','Developer tools'], system:['系统效率','Productivity'], design:['设计资源','Design resources'],
+  ai:['AI 服务','AI services'], study:['学习资料','Study materials'], media:['影音娱乐','Entertainment'],
+})
+export const groupNames=sampleGroupNames('zh-CN')
 export type Group = keyof typeof groupNames
 export type CollectionId = string
 export const groups = Object.keys(groupNames) as Group[]

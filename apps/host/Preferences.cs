@@ -8,10 +8,16 @@ record PreferencesQuery();
 record Preferences(string Theme, string Accent, string Density, string HomeCollectionsSide, string StartView,
     string? RecycleRetention = null, string? TrayClick = null, bool? QuickClipboard = null,
     string? QuickHotkey = null, bool? LaunchAtLogin = null, int? ServicePort = null,
-    string? SiteIconProxy = null)
+    string? SiteIconProxy = null, string? Language = null, int? DefaultsVersion = null)
 {
     public static readonly Preferences Defaults = new("system", "pine", "standard", "right", "library");
-    public const int DefaultPort = 42731;
+    public static readonly Preferences NewLibraryDefaults = Defaults with {SiteIconProxy="direct", DefaultsVersion=2};
+    public const int LegacyDefaultPort = 42731;
+    public const int CurrentDefaultPort = 12345;
+
+    public int EffectiveDefaultPort() => DefaultsVersion == 2 ? CurrentDefaultPort : LegacyDefaultPort;
+    public int EffectiveServicePort() => ServicePort ?? EffectiveDefaultPort();
+    public string EffectiveSiteIconProxy() => SiteIconProxy ?? (DefaultsVersion == 2 ? "direct" : "system");
 
     public static bool BrowserPort(int port) => port is >= 1024 and <= 65535 and not
         (1719 or 1720 or 1723 or 2049 or 3659 or 4045 or 4190 or 5060 or 5061 or 6000 or 6566 or
@@ -22,6 +28,8 @@ record Preferences(string Theme, string Accent, string Density, string HomeColle
         HomeCollectionsSide is "right" or "left" && StartView is "library" or "home" &&
         TrayClick is null or "library" or "home" &&
         SiteIconProxy is null or "system" or "direct" &&
+        Language is null or "system" or "zh-CN" or "en" &&
+        DefaultsVersion is null or 2 &&
         (ServicePort is null || BrowserPort(ServicePort.Value)) &&
         QuickHotkey is null or "" or "Alt+Shift+F" or "Ctrl+Alt+F" or "Ctrl+Shift+Y" &&
         (RecycleRetention is null or "forever" || int.TryParse(RecycleRetention, out var days) &&
@@ -38,7 +46,7 @@ sealed partial class Library
         AllowDuplicateProperties = false
     };
 
-    // A missing file means first use. An existing file that cannot be verified
+    // A missing file keeps legacy defaults. An existing file that cannot be verified
     // cannot authorize destructive actions using fallback defaults.
     Preferences VerifiedPreferences()
     {
@@ -76,7 +84,8 @@ sealed partial class Library
     {
         var value = body.Deserialize<Preferences>(PreferencesJson);
         if (value?.Valid() != true || body.EnumerateObject().Any(p=>p.Value.ValueKind==JsonValueKind.Null &&
-            !p.NameEquals("servicePort") && !p.NameEquals("siteIconProxy")))
+            !p.NameEquals("servicePort") && !p.NameEquals("siteIconProxy") && !p.NameEquals("language") &&
+            !p.NameEquals("defaultsVersion")))
             return null;
         return value;
     }
@@ -93,6 +102,8 @@ sealed partial class Library
         {
             var prior = ReadPreferences();
             value = value with {
+                DefaultsVersion=prior.DefaultsVersion,
+                Language=body.TryGetProperty("language",out _) ? value.Language : prior.Language,
                 ServicePort=body.TryGetProperty("servicePort",out _) ? value.ServicePort : prior.ServicePort,
                 SiteIconProxy=body.TryGetProperty("siteIconProxy",out _) ? value.SiteIconProxy : prior.SiteIconProxy,
                 RecycleRetention=value.RecycleRetention ?? prior.RecycleRetention,
@@ -113,7 +124,7 @@ sealed partial class Library
 
     public Action? PreferencesChanged { get; set; }
 
-    void WritePreferences(Preferences value)
+    void WritePreferences(Preferences value, bool overwrite = true)
     {
         var temporary = PreferencesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -123,7 +134,7 @@ sealed partial class Library
                 JsonSerializer.Serialize(output, value, PreferencesJson);
                 output.Flush(true);
             }
-            File.Move(temporary, PreferencesPath, overwrite: true);
+            File.Move(temporary, PreferencesPath, overwrite);
             PreferencesChanged?.Invoke();
         }
         finally { RemoveTemporary(temporary); }

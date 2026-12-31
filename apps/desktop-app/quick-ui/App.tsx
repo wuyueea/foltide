@@ -1,44 +1,44 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
-import { AlertTriangle, Check, CheckCircle2, ChevronRight, Eraser, Folder, Image,
-  Link, LoaderCircle, RefreshCw, NotebookPen, Tag, X, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronRight, Eraser, Folder,
+  Link, LoaderCircle, NotebookPen, Tag, X, type LucideIcon } from 'lucide-react'
 import { Mark, usePageTheme } from '../../../packages/design/theme'
 import { Collections, Tags } from './Choices'
-import { Site } from './Site'
+import { LocaleProvider } from '../../../packages/ui/i18n'
+import { Site, IconAction } from './Site'
+import { useQuickMessages } from './messages'
 import { edit, read, send, subscribe, type State } from './bridge'
 import '../../../packages/ui/collections.css'
 import './quick.css'
 
 function Caption({state:s}:{state:State}) {
+  const m=useQuickMessages()
   return <header onPointerDown={event=>{
     if (event.button!==0 || (event.target as Element).closest('button')) return
     event.preventDefault()
     send({type:'drag'})
   }}>
     <Mark appearance={{mode:s.theme,accent:'pine'}} size={17}/>
-    <strong>快捷收藏</strong>
-    <button id="clear" aria-label="清空草稿" title="清空草稿" disabled={!s.draft || s.writing}
+    <strong>{m.quick}</strong>
+    <button id="clear" aria-label={m.clear} title={m.clear} disabled={!s.draft || s.writing}
       onClick={()=>send({type:'ask-clear'})}><Eraser size={16}/></button>
-    <button id="close" aria-label="隐藏快捷窗" title="隐藏快捷窗" onClick={()=>send({type:'hide'})}><X size={17}/></button>
+    <button id="close" aria-label={m.hide} title={m.hide} onClick={()=>send({type:'hide'})}><X size={17}/></button>
   </header>
 }
 
 function Fields({state:s}:{state:State}) {
+  const m=useQuickMessages()
   return <>
     <div className="fields">
-      <label htmlFor="url">网址</label>
+      <label htmlFor="url">{m.url}</label>
       <div className="address">
         <Site state={s}/>
-        <input id="url" autoComplete="off" spellCheck={false} placeholder="输入或粘贴网址"
+        <input id="url" autoComplete="off" spellCheck={false} placeholder={m.urlHint}
           value={s.url} onChange={e=>edit('url',e.target.value)}
           aria-invalid={!!s.urlError} aria-description={s.urlError || undefined}/>
-        <button id="getIcon" title={s.icon} aria-label={s.icon} disabled={!s.iconEnabled} onClick={()=>send({type:'icon'})}>
-          {s.fetching?<LoaderCircle className="spin" size={14}/>:s.icon==='已更新'?<Check size={14}/>:
-            s.image?<RefreshCw size={13}/>:<Image size={14}/>}
-          <span>{s.icon}</span>
-        </button>
+        <IconAction state={s}/>
       </div>
-      <label htmlFor="title">名称</label>
-      <input id="title" autoComplete="off" placeholder="留空自动命名"
+      <label htmlFor="title">{m.title}</label>
+      <input id="title" autoComplete="off" placeholder={m.titleHint}
         value={s.readOnlyTitle??s.title} readOnly={s.readOnlyTitle!=null}
         tabIndex={s.readOnlyTitle!=null?-1:0} onChange={e=>edit('title',e.target.value)}/>
     </div>
@@ -47,27 +47,29 @@ function Fields({state:s}:{state:State}) {
 }
 
 function Status({state:s}:{state:State}) {
+  const m=useQuickMessages()
   const warning=s.occupied || s.pending
   const error=!!(s.tagError || s.filterError) || ['failed','offline','missing'].includes(s.mode)
   return <div className="notice" role={error?'alert':'status'} data-tone={warning?'warning':error?'error':'success'}>
     {warning || error ? <AlertTriangle size={15}/> : <CheckCircle2 size={15}/>}
     <span title={s.pendingUrl || s.message}>{s.message}</span>
     {s.openLibrary && <button id="open-library" onClick={()=>send({type:'open-library'})}>
-      {s.occupied?'查看回收站':s.pending?'资源库':'在资源库中查看'}
+      {s.occupied?m.viewTrash:s.pending?m.library:m.viewLibrary}
     </button>}
   </div>
 }
 
 function Confirmation({pending}:{pending:boolean}) {
+  const m=useQuickMessages()
   return <div className="veil">
     <section role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div>
-        <strong id="modal-title">{pending?'清空草稿并保留核对入口？':'清空草稿？'}</strong>
-        <button id="close-confirm" aria-label="关闭确认" onClick={()=>send({type:'cancel-clear'})}><X size={16}/></button>
+        <strong id="modal-title">{pending?m.clearPending:m.clearQuestion}</strong>
+        <button id="close-confirm" aria-label={m.closeDialog} onClick={()=>send({type:'cancel-clear'})}><X size={16}/></button>
       </div>
       <footer>
-        <button id="cancel" onClick={()=>send({type:'cancel-clear'})}>取消</button>
-        <button id="confirm" onClick={()=>send({type:'clear'})}>清空草稿</button>
+        <button id="cancel" onClick={()=>send({type:'cancel-clear'})}>{m.cancel}</button>
+        <button id="confirm" onClick={()=>send({type:'clear'})}>{m.clear}</button>
       </footer>
     </section>
   </div>
@@ -75,6 +77,13 @@ function Confirmation({pending}:{pending:boolean}) {
 
 export function App() {
   const s=useSyncExternalStore(subscribe,read)
+  return <LocaleProvider locale={s.locale}><QuickForm state={s}/></LocaleProvider>
+}
+
+function QuickForm({state:s}:{state:State}) {
+  const m=useQuickMessages()
+  const action=s.writing?(s.checkingResult?m.checking:m.saving):s.pending?m.check:
+    s.mode==='failed'?m.retry:s.existing?m.append:m.collect
   usePageTheme({mode:s.theme,accent:'pine'},'B')
   function row(field:string, Icon:LucideIcon, label:string, summary:string, children:ReactNode) {
     const expanded=s.expanded===field
@@ -94,19 +103,19 @@ export function App() {
         <div className="content">
           <Fields state={s}/>
           {inline && <Status state={s}/>}
-          {row('collections',Folder,'集合',s.collectionNames.join('、') || '选择集合',<Collections state={s}/>)}
-          {row('tags',Tag,'标签',s.tagNames.map(t=>'#'+t).join('  ') || s.tagInput || '添加标签',<Tags state={s}/>)}
-          {s.showBody && row('note',NotebookPen,'备注',s.note.replace(/\s+/g,' ').trim() || '写备注',
+          {row('collections',Folder,m.collections,s.collectionNames.join(m.separator) || m.choose,<Collections state={s}/>)}
+          {row('tags',Tag,m.tags,s.tagNames.map(t=>'#'+t).join('  ') || s.tagInput || m.addTags,<Tags state={s}/>)}
+          {s.showBody && row('note',NotebookPen,m.notes,s.note.replace(/\s+/g,' ').trim() || m.write,
             <div className="inner">
-              <textarea id="note" aria-label="备注内容" rows={3} placeholder="记下收藏的理由…　Ctrl + Enter 换行"
+              <textarea id="note" aria-label={m.noteContent} rows={3} placeholder={m.noteHint}
                 value={s.note} onChange={e=>edit('note',e.target.value)}/>
             </div>)}
-          {s.showBody && row('source',Link,'发现来源',s.sourceName || s.sourceUrl || '添加来源',
+          {s.showBody && row('source',Link,m.source,s.sourceName || s.sourceUrl || m.addSource,
             <div className="inner">
-              <input id="sourceName" aria-label="来源名称" autoComplete="off" placeholder="来源名称"
+              <input id="sourceName" aria-label={m.sourceName} autoComplete="off" placeholder={m.sourceName}
                 value={s.sourceName} onChange={e=>edit('sourceName',e.target.value)}/>
-              <input id="sourceUrl" aria-label="来源网址" autoComplete="off" placeholder="来源网址"
-                aria-invalid={!!s.sourceError} aria-description={s.sourceError || '来源网址'}
+              <input id="sourceUrl" aria-label={m.sourceUrl} autoComplete="off" placeholder={m.sourceUrl}
+                aria-invalid={!!s.sourceError} aria-description={s.sourceError || m.sourceUrl}
                 value={s.sourceUrl} onChange={e=>edit('sourceUrl',e.target.value)}/>
             </div>)}
         </div>
@@ -114,10 +123,10 @@ export function App() {
       {s.message && !inline && <Status state={s}/>}
       <footer>
         <label><input id="inbox" type="checkbox" checked={s.originalInbox || s.inbox}
-          disabled={s.originalInbox || s.writing || s.pending} onChange={()=>send({type:'inbox'})}/>加入收集箱</label>
-        <button id="save" disabled={!s.saveEnabled} title={s.pending?'核对写入结果':'Enter 收藏，Shift + Enter 同时加入收集箱'}
+          disabled={s.originalInbox || s.writing || s.pending} onChange={()=>send({type:'inbox'})}/>{m.addInbox}</label>
+        <button id="save" disabled={!s.saveEnabled} title={s.pending?m.checkHint:m.collectHint}
           onClick={()=>send({type:'submit'})}>
-          {s.writing && <LoaderCircle className="spin" size={15}/>}{s.saveLabel}
+          {s.writing && <LoaderCircle className="spin" size={15}/>}{action}
         </button>
       </footer>
     </main>

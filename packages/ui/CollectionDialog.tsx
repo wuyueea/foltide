@@ -1,7 +1,9 @@
 import { Modal, ModalClose, ModalTitle } from './Modal'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Search, X } from 'lucide-react'
-import { catalog, categories, findIcons, findLibraryIcons, iconWord, icons, libraryCategories, type IconId } from './collectionIcons'
+import { formatMessage, plural, useLocale } from './i18n'
+import { uiMessages } from './messages'
+import { catalog, categories, categoryNames, findIcons, findLibraryIcons, iconWord, icons, libraryCategories, type IconId } from './collectionIcons'
 
 
 // Keep preedit text visible without filtering the grid or updating suggestions.
@@ -34,12 +36,13 @@ export function CollectionDialog({ title, kind, close, dismissHint, children, co
   count?:number
   title:string, kind:string, close:(()=>void)|undefined, dismissHint?:()=>boolean, children:ReactNode
 }) {
+  const m=uiMessages(useLocale())
   return <Modal className={'collection-dialog ' + kind} title={title} close={close} dismissHint={dismissHint}
     style={count===undefined ? undefined : {'--manager-rows':Math.max(1,Math.min(10,count))} as React.CSSProperties}>
     <div className="collection-title">
       <ModalTitle>{title}</ModalTitle>
       {count!==undefined && <small>{count}</small>}
-      <ModalClose className="plain icon" aria-label={'关闭' + title} disabled={!close}><X size={18}/></ModalClose>
+      <ModalClose className="plain icon" aria-label={formatMessage(m.closeDialog,{title})} disabled={!close}><X size={18}/></ModalClose>
     </div>
     {children}
   </Modal>
@@ -59,14 +62,17 @@ export function IconPicker({ selected, choose, close, inline, auto, used=[] }: {
   inline?:boolean,auto?:()=>void,used?:IconId[]
   selected:IconId, choose:(icon:IconId)=>void, close:()=>void
 }) {
+  const locale=useLocale()
+  const m=uiMessages(locale)
   const search = useDraft('')
   const input = useRef<HTMLInputElement>(null)
   const grid = useRef<HTMLDivElement>(null)
-  const [category,setCategory] = useState(inline?'常用':'')
+  const [category,setCategory] = useState(inline?'common':'')
   const [active,setActive] = useState(selected)
   const matches = inline ? findLibraryIcons(search.committed,category,used) : findIcons(search.committed,category)
   const current = matches.find(item => item.id === active) ?? matches[0]
   const Chosen = icons[selected]
+  const chosenItem = catalog.find(item=>item.id===selected)
 
   function reveal(button: HTMLElement) {
     if (inline) {
@@ -117,37 +123,37 @@ export function IconPicker({ selected, choose, close, inline, auto, used=[] }: {
     reveal(next)
   }
   const picker=<>
-    {inline && <div className="icon-heading">图标 <small>{iconWord(selected)}</small>
-      {auto && <button className="ml-auto" onClick={auto}>恢复推荐</button>}</div>}
+    {inline && <div className="icon-heading">{m.icon} <small>{iconWord(selected)}</small>
+      {auto && <button className="ml-auto" onClick={auto}>{m.useSuggestion}</button>}</div>}
     <div className="icon-filters">
       <div className="icon-search">
         <Search size={16}/>
-        <input ref={input} data-initial={!inline || undefined} aria-label="搜索图标" placeholder="搜索图标，例如「相机」或 camera" autoComplete="off"
+        <input ref={input} data-initial={!inline || undefined} aria-label={m.searchIcons} placeholder={m.iconExample} autoComplete="off"
           {...search.input} onKeyDown={e => {
             if (e.key === 'Enter' || e.key === 'ArrowDown') {
               e.preventDefault()
               if (!e.repeat) grid.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
             }
           }}/>
-        {search.input.value && <button className="plain icon" aria-label="清空搜索" onClick={() => {
+        {search.input.value && <button className="plain icon" aria-label={m.clearSearch} onClick={() => {
           search.commit('')
           input.current?.focus()
         }}><X size={15}/></button>}
       </div>
-      {!inline && <select aria-label="图标分类" value={category} onChange={e=>setCategory(e.target.value)}>
-        <option value="">全部分类</option>
-        {categories.map(name => <option key={name}>{name}</option>)}
+      {!inline && <select aria-label={m.iconCategories} value={category} onChange={e=>setCategory(e.target.value)}>
+        <option value="">{m.allCategories}</option>
+        {categories.map(name => <option key={name} value={name}>{categoryNames[name][locale]}</option>)}
       </select>}
     </div>
-    {inline && <div className="icon-categories" role="group" aria-label="图标分类">
+    {inline && <div className="icon-categories" role="group" aria-label={m.iconCategories}>
       {libraryCategories.map(name=><button key={name} aria-pressed={!search.committed.trim() && category===name}
-        onClick={()=>{search.commit('');setCategory(name)}}>{name}</button>)}
+        onClick={()=>{search.commit('');setCategory(name)}}>{categoryNames[name][locale]}</button>)}
     </div>}
-    <div className="icon-grid" role="group" aria-label="集合图标" ref={grid}>
-      {matches.map(({id,label},i) => {
+    <div className="icon-grid" role="group" aria-label={m.collectionIcons} ref={grid}>
+      {matches.map(({id,label,labelEn},i) => {
         const Glyph = icons[id]
-        return <button key={id} aria-pressed={id === selected} title={label + ' · ' + id}
-          data-icon={id} aria-label={label + ' ' + id} tabIndex={current.id === id ? 0 : -1}
+        return <button key={id} aria-pressed={id === selected} title={locale==='en' ? labelEn : label + ' · ' + id}
+          data-icon={id} aria-label={locale==='en' ? labelEn : label + ' ' + id} tabIndex={current.id === id ? 0 : -1}
           onFocus={e => { setActive(id); reveal(e.currentTarget) }} onKeyDown={e=>move(e,i)}
           onClick={e => {
             // Space generates a keyboard click on release. Check again here so
@@ -159,25 +165,26 @@ export function IconPicker({ selected, choose, close, inline, auto, used=[] }: {
           {!inline && id === selected && <Check size={12} className="picked"/>}
         </button>
       })}
-      {!matches.length && <p role="status">没有匹配的图标，请更换关键词或分类。</p>}
+      {!matches.length && <p role="status">{m.noIcons}</p>}
     </div>
     {!inline && <div className="picker-foot subtle">
-      <Chosen size={17}/>当前 · {catalog.find(item=>item.id===selected)?.label}
-      <span className="ml-auto" aria-live="polite">{matches.length} 个图标</span>
+      <Chosen size={17}/>{m.current} · {locale==='en' ? chosenItem?.labelEn : chosenItem?.label}
+      <span className="ml-auto" aria-live="polite">{formatMessage(plural(locale,matches.length,m.oneIcon,m.manyIcons),{count:matches.length})}</span>
     </div>}
   </>
-  return inline ? picker : <CollectionDialog title="选择图标" kind="icon-picker" close={close}>{picker}</CollectionDialog>
+  return inline ? picker : <CollectionDialog title={m.chooseIcon} kind="icon-picker" close={close}>{picker}</CollectionDialog>
 }
 
 export function ManagementSearch({kind,query,disabled=false}:{
-  kind:'集合'|'标签',query:ReturnType<typeof useDraft>,disabled?:boolean
+  kind:'collections'|'tags',query:ReturnType<typeof useDraft>,disabled?:boolean
 }) {
+  const m=uiMessages(useLocale())
   const input=useRef<HTMLInputElement>(null)
   return <div className="management-search">
     <Search size={15}/>
-    <input ref={input} data-initial autoComplete="off" disabled={disabled} aria-label={'搜索'+kind}
-      placeholder={'查找'+kind+'…'} {...query.input}/>
-    {!!query.input.value && <button aria-label="清空搜索" disabled={disabled}
+    <input ref={input} data-initial autoComplete="off" disabled={disabled} aria-label={kind==='tags'?m.searchTags:m.searchCollections}
+      placeholder={kind==='tags'?m.findTags:m.findCollections} {...query.input}/>
+    {!!query.input.value && <button aria-label={m.clearSearch} disabled={disabled}
       onClick={()=>{query.commit('');input.current?.focus()}}><X size={15}/></button>}
   </div>
 }

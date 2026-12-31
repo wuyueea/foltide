@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from 'react'
 
 // Only shorten the summary. Both the path and the operation keep their
 // original names and IDs. Measure at the two different rendered weights.
-function brief(path:HTMLElement,from:string,to:string,move:boolean) {
+function brief(path:HTMLElement,from:string,to:string,move:boolean,prefix:string) {
   const canvas=document.createElement('canvas').getContext('2d')!
   const [source,target]=path.querySelectorAll('bdi')
   function measure(el:HTMLElement) {
@@ -42,10 +42,10 @@ function brief(path:HTMLElement,from:string,to:string,move:boolean) {
     }
     if (start && end && start!==end) return {start,end}
   }
-  return {start:'',end:shorten(to,right,width-left('添加到')-8)}
+  return {start:'',end:shorten(to,right,width-left(prefix)-8)}
 }
 
-export function useOrganizerLayout(fields:HTMLElement|null,from:string,to:string,move:boolean) {
+export function useOrganizerLayout(fields:HTMLElement|null,from:string,to:string,move:boolean,prefix:string) {
   const [layout,setLayout]=useState({whole:false,summary:null as ReturnType<typeof brief>|null})
   useLayoutEffect(()=>{
     if (!fields) return
@@ -64,7 +64,7 @@ export function useOrganizerLayout(fields:HTMLElement|null,from:string,to:string
       const reading=dialog.querySelector('summary')!.offsetHeight+2*(line+8)+8
       const full=path.offsetHeight+4+line
       const compact=line+28
-      const summary=available-full<reading && path.offsetHeight>40 ? brief(path,from,to,move) : null
+      const summary=available-full<reading && path.offsetHeight>40 ? brief(path,from,to,move,prefix) : null
       setLayout({summary,whole:available-(summary?compact:full)<reading})
     }
     fit()
@@ -74,6 +74,6 @@ export function useOrganizerLayout(fields:HTMLElement|null,from:string,to:string
       document.fonts.removeEventListener('loadingdone',fit)
       window.removeEventListener('resize',fit)
     }
-  },[fields,from,to,move])
+  },[fields,from,to,move,prefix])
   return layout
 }

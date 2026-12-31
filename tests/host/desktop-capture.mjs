@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes, randomUUID as uuid } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -57,8 +57,58 @@ async function fixture(t, environment = env) {
     try { return db.prepare('SELECT op FROM receipts ORDER BY rowid').all() }
     finally { db.close() }
   }
-  return {open,post,receipts,list:()=>post('list',{organization:true}),origin,control}
+  return {dir,stop,open,post,receipts,list:()=>post('list',{organization:true}),origin,control}
 }
+
+test('R2-2a · 两类老库重开沿用系统代理，损坏偏好不向代理发出请求',async t=>{
+  let requests = 0
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+  const proxy = await iconProxy(t,()=>{ requests++; return png })
+  const {post,dir,stop,open} = await fixture(t,{...env,...proxy})
+  const {defaultsVersion,siteIconProxy,...legacy} = await post('preferences')
+  const file = join(dir,'preferences.json')
+  const request = {url:'http://legacy.example.com/path'}
+  for (const prefs of [undefined,legacy]) {
+    await stop()
+    if (prefs) await writeFile(file,JSON.stringify(prefs))
+    else await unlink(file)
+    await open()
+    assert.deepEqual(await post('preferences'),legacy)
+    await post('site-icon',request)
+    assert.equal((await post('save-preferences',{...legacy,defaultsVersion:2})).defaultsVersion,undefined)
+  }
+  await writeFile(file,'{')
+  await post('site-icon',request,502)
+  assert.equal(requests,2)
+})
+
+test('R2-2a · 语言按白名单写入，桌面和扩展共享状态，旧客户端保存不丢偏好',async t=>{
+  const {post,open} = await fixture(t)
+  const {code} = await post('extension/pairing-code')
+  const {token,libraryId} = await post('ext/pair',{code})
+  const {defaultsVersion,siteIconProxy,...base} = await post('preferences')
+  assert.equal(defaultsVersion,2)
+  assert.equal(siteIconProxy,'direct')
+  assert.ok(!('language' in await post('desktop/status')))
+  assert.ok(!('language' in await post('ext/status',{},200,token)))
+  for (const language of ['system','zh-CN','en']) {
+    assert.equal((await post('save-preferences',{...base,language})).language,language)
+    assert.equal((await post('desktop/status')).language,language)
+    assert.equal((await post('desktop/preferences')).language,language)
+    assert.equal((await post('ext/status',{},200,token)).language,language)
+  }
+  for (const language of ['','zh','en-US','EN',false,2,{}])
+    await post('save-preferences',{...base,language},400)
+  for (const defaultsVersion of [0,1,3,'2',true])
+    await post('save-preferences',{...base,defaultsVersion},400)
+  await post('ext/capture',{op:uuid(),libraryId,url,newCollections:['INBOX']},400,token)
+  await post('save-preferences',{...base,density:'compact'})
+  await open()
+  assert.deepEqual(await post('preferences'),{...base,density:'compact',defaultsVersion,siteIconProxy,language:'en'})
+  assert.equal((await post('desktop/preferences')).defaultsVersion,2)
+  assert.ok(!('language' in await post('save-preferences',{...base,language:null})))
+  assert.ok(!('language' in await post('desktop/status')))
+})
 
 test('B5 · 快捷窗与扩展只在新建或实际追加时推进序号，回滚和只读核对不推进',async t=>{
   const {post,list} = await fixture(t)
@@ -90,6 +140,7 @@ test('B5 · 快捷窗与扩展只在新建或实际追加时推进序号，回�
 test('B5 · 三端确认才发布站标变更，保留最近 64 个规范化源站',async t=>{
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
   const {post} = await fixture(t,{...env,...await iconProxy(t,png)})
+  await post('save-preferences',{...await post('preferences'),siteIconProxy:'system'})
   const {code} = await post('extension/pairing-code')
   const {token,libraryId} = await post('ext/pair',{code})
   const changes = []

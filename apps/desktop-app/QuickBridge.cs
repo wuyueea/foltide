@@ -131,13 +131,13 @@ sealed partial class QuickWindow
         if (IsDisposed || !ready.Task.IsCompletedSuccessfully) return;
         var state=new {
             seq,url,title,note,sourceName,sourceUrl,filter,tagInput,expanded,theme,mode,message=MessageText,
-            site=Letter,siteColor=SiteColor,image,iconError,urlError,sourceError,filterError,tagError,
-            icon=fetching?"获取中…":iconError!=""?"重试":iconUpdated?"已更新":image==null?"获取图标":"更新图标",
-            saveLabel=writing?(checkingResult?"正在核对…":"正在保存…"):Pending?"核对结果":
-                mode=="failed"?"重试":Existing?"追加归属":"收藏",
+            locale=DesktopLocale.Current,site=Letter,siteColor=SiteColor,image,
+            iconError=iconError?.Text ?? "",urlError=urlError?.Text ?? "",sourceError=sourceError?.Text ?? "",
+            filterError=filterError?.Text ?? "",tagError=tagError?.Text ?? "",
+            iconState=fetching?"fetching":iconError!=null?"retry":iconUpdated?"updated":"idle",
             ReadOnlyTitle,maxHeight,Visible,Draft,pending=ShowPending,pendingUrl=ShowPending?session.Pending?.Url:null,
             writing,confirming,inbox,OriginalInbox,Existing,Occupied,ShowBody,openLibrary=CanOpen,
-            IconEnabled,SaveEnabled,compact=maxHeight<=430,fetching,
+            IconEnabled,SaveEnabled,compact=maxHeight<=430,checkingResult,
             collections=Groups,tags=AvailableTags,selectedGroups,selectedTags,
             originalGroups=Existing?lookup!.Groups:[],originalTags=Existing?lookup!.Tags:[],
             newGroups,newTags,collectionNames=GroupNames,TagNames

@@ -22,12 +22,12 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
     '      }',
     '      chrome.storage.onChanged.addListener(resume)',
     '    })',
-    '    reply(fixture?.[m.type] ?? {unauthorized:true,pending:[]})',
+    '    reply(fixture?.[m.type] ?? (m.type==="consent"?{accepted:true}:{unauthorized:true,pending:[]}))',
     '  }); return true',
     '})',
   ].join('\n'))
   const context = await chromium.launchPersistentContext('',{channel:'chrome',headless:true,chromiumSandbox:true,
-    ignoreDefaultArgs:['--disable-extensions'],args:['--enable-unsafe-extension-debugging','--disable-sync'],
+    ignoreDefaultArgs:['--disable-extensions'],locale:'zh-CN',args:['--lang=zh-CN','--enable-unsafe-extension-debugging','--disable-sync'],
     viewport:{width:364,height:590},deviceScaleFactor:1.5})
   t.after(()=>context.close())
   t.diagnostic('Chrome '+context.browser().version())
@@ -41,7 +41,17 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   const url = 'https://lake.example/paths?q=1#one'
   await page.addInitScript(()=>{
     if (location.protocol!=='chrome-extension:') return
-    chrome.tabs.query = async()=>[{title:'山间的松林',url:sessionStorage.url}]
+    window.calls = []
+    chrome.i18n.getUILanguage = ()=>sessionStorage.language ?? 'zh-CN'
+    const current = chrome.tabs.getCurrent.bind(chrome.tabs)
+    chrome.tabs.getCurrent = async()=>{ calls.push('getCurrent'); return sessionStorage.language ? undefined : current() }
+    chrome.tabs.query = async()=>{ calls.push('query'); return [{title:sessionStorage.language?'Pine forest':'山间的松林',url:sessionStorage.url}] }
+    const session = chrome.storage.session
+    window.setFixture = session.set.bind(session)
+    for (const method of ['get','set','remove']) {
+      const run = session[method].bind(session)
+      session[method] = (...args)=>{ calls.push(method); return run(...args) }
+    }
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{
       if (!sessionStorage.allowed) throw Error()
       sessionStorage.copied = text
@@ -50,7 +60,7 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   await page.goto('chrome-extension://'+id+'/popup.html')
   page.setDefaultTimeout(10000)
   const $ = selector=>page.locator(selector)
-  const ready = ()=>page.waitForFunction(()=>!document.querySelector('#feedback').textContent.includes('正在识别'))
+  const ready = ()=>page.waitForFunction(()=>document.querySelector('#skeleton').hidden && !document.querySelector('#actions').inert)
   await ready()
   const choices = {collections:[{name:'摄影',id:'g',icon:'Camera',color:'blue'}],tags:[{name:'海边',id:'t'}]}
   const inspect = {origin:'http://127.0.0.1:42731',libraryId:'one',pending:[],choices,lookup:{state:'none'}}
@@ -81,13 +91,272 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   const sent = type=>page.evaluate(async type=>(await chrome.storage.session.get('sent')).sent.filter(m=>m.type===type),type)
   const deep = 'https://lake.example/%e7%94%bb%E8%B0%B1%2F?q=%E4%B8%80%3F#%E6%B5%B7%23'
   const visible = 'https://lake.example/画谱%2F?q=一%3F#海%23'
-  await t.test('B6a · 明暗站标按主题补底，低清图限放，切换视图清除分析结果',async()=>{
+  await t.test('首次告知 · 拒绝、刷新、存储失败或等待同意写入时均不读取页面和草稿',async()=>{
+    const first = {consent:{accepted:false},'accept-consent':{error:'无法记录同意，请重试。'},inspect}
+    const setup = fixture=>page.evaluate(fixture=>setFixture({fixture,sent:[]}),fixture)
+    const reload = async fixture=>{
+      await setup(fixture)
+      await page.reload()
+      await ready()
+    }
+    const calls = ()=>page.evaluate(()=>window.calls)
+    try {
+      await page.evaluate(url=>{sessionStorage.url=url},url)
+      await reload({consent:{}})
+      assert.match(await $('#formError').innerText(),/重新加载.*不要卸载/)
+      assert.deepEqual(await calls(),[])
+      await reload(first)
+      assert.deepEqual(await calls(),[])
+      assert.ok(await $('#menuToggle').isHidden() && await $('#capture').isHidden() && await $('#pair').isHidden())
+      const notice = await $('#consent').innerText()
+      for (const word of ['完整网址','标题','右键','来源','未加密的 HTTP','127.0.0.1','查重','待同步','令牌','配对和资源库标识','自动加密','HTTPS','图标'])
+        assert.ok(notice.includes(word),word)
+      const policy = page.getByRole('link',{name:'查看隐私政策'})
+      assert.equal(await policy.getAttribute('href'),'https://github.com/wuyueea/foltide/blob/main/PRIVACY.md')
+      assert.equal(await policy.getAttribute('rel'),'noopener noreferrer')
+      await snap('consent-light')
+      await page.evaluate(()=>{
+        document.getElementById('refresh').click()
+        document.getElementById('origin').dispatchEvent(new Event('input',{bubbles:true}))
+        document.getElementById('pair').requestSubmit()
+        document.getElementById('capture').requestSubmit()
+        document.getElementById('retryPage').click()
+      })
+      assert.deepEqual(await calls(),[])
+      assert.deepEqual(await page.evaluate(async()=>(await chrome.storage.session.get('sent')).sent),[{type:'consent'}])
+      const decline = await context.newPage()
+      await decline.goto(page.url())
+      const cancel=decline.getByRole('button',{name:'暂不使用'})
+      await cancel.click({trial:true})
+      // The click handler closes its own page. Chrome may report the target
+      // closed before Playwright receives the mouse-up acknowledgement.
+      const closed=decline.waitForEvent('close',{timeout:3000})
+      await Promise.all([closed,cancel.click().catch(error=>{
+        if (!decline.isClosed() || !error.message.includes('Target page, context or browser has been closed')) throw error
+      })])
+      assert.ok(decline.isClosed() && !page.isClosed())
+      assert.deepEqual(await sent('accept-consent'),[])
+      await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
+      await page.setViewportSize({width:364,height:300})
+      await reload({consent:{error:'无法读取同意记录。'}})
+      assert.match(await $('body').innerText(),/无法读取同意记录/)
+      assert.deepEqual(await calls(),[])
+      await reload(first)
+      await until(()=>page.evaluate(()=>document.body.offsetHeight<=innerHeight+1 &&
+        document.querySelector('main').scrollHeight>document.querySelector('main').clientHeight &&
+        document.getElementById('acceptConsent').getBoundingClientRect().bottom<=innerHeight),'低窗可滚动阅读且操作始终可见')
+      await snap('consent-dark-low')
+      await $('#consent').press('PageDown')
+      await until(()=>page.evaluate(()=>document.querySelector('main').scrollTop>0),'键盘可滚动阅读告知')
+      await policy.press('Tab')
+      assert.equal(await focused(),'declineConsent')
+      await page.keyboard.press('Tab')
+      assert.equal(await focused(),'acceptConsent')
+      await page.keyboard.press('Enter')
+      await page.getByText(first['accept-consent'].error).waitFor()
+      assert.deepEqual(await calls(),[])
+      await setup({...first,hold:'accept-consent','accept-consent':{accepted:true}})
+      await $('#acceptConsent').dblclick()
+      await until(()=>page.evaluate(()=>document.getElementById('acceptConsent').disabled),'等待写入时锁定同意按钮')
+      assert.deepEqual(await calls(),[])
+      assert.deepEqual(await sent('accept-consent'),[{type:'accept-consent'}])
+      await page.evaluate(fixture=>setFixture({fixture}),fixture)
+      await $('#capture').waitFor()
+      assert.equal(await focused(),'title')
+      assert.equal((await sent('inspect'))[0].url,url)
+      assert.ok(await $('#consent').isHidden())
+    } finally {
+      await page.emulateMedia({colorScheme:'light',reducedMotion:'no-preference'})
+      await page.setViewportSize({width:364,height:590})
+    }
+  })
+  await t.test('英文 · 浏览器语言、配对覆盖与低窗下各状态的文字和操作范围',async()=>{
+    const address = 'https://forest.example/article'
+    const active = {state:'active',item:{id:'pines',url:address,title:'Pine forest',sourceName:'Nature'},inbox:true,groups:['g'],tags:['t']}
+    const english = {...inspect,locale:'en',choices:{collections:[{id:'g',name:'Nature'}],tags:[{id:'t',name:'Trees'}]}}
+    const load = async(fixture,url=address)=>{
+      await page.evaluate(async({fixture,url})=>{
+        sessionStorage.url=url
+        await setFixture({fixture,sent:[]})
+      },{fixture,url})
+      await page.reload()
+      await ready()
+    }
+    async function check(label) {
+      assert.equal(await $('html').getAttribute('lang'),'en',label)
+      await until(()=>page.evaluate(()=>document.body.offsetHeight<=innerHeight+1),label+' fits Chrome window')
+      const {copy,overflow} = await page.evaluate(async()=>{
+        await document.fonts.ready
+        const copy=[document.body.innerText,document.title]
+        for (const node of document.querySelectorAll('[title],[aria-label],[placeholder]'))
+          copy.push(node.title,node.getAttribute('aria-label'),node.placeholder)
+        const overflow=[]
+        for (const node of document.querySelectorAll('html,body,main,header,footer,button,a,summary,dialog,#menu,#inboxLabel')) {
+          if (!node.checkVisibility() || !node.getClientRects().length) continue
+          const box=node.getBoundingClientRect()
+          if (node.scrollWidth>node.clientWidth+1 || box.left< -1 || box.right>innerWidth+1 ||
+              (node.matches('button,a,summary,header,footer,#inboxLabel') && node.scrollHeight>node.clientHeight+1) ||
+              (node.matches('header,footer') && (box.top< -1 || box.bottom>innerHeight+1)))
+            overflow.push(node.id || node.localName)
+        }
+        return {copy:copy.join(' '),overflow}
+      })
+      assert.doesNotMatch(copy,/\p{Script=Han}|\{\w+\}/u,label)
+      assert.deepEqual(overflow,[],label)
+    }
+    const menu = async selector=>{
+      await $('#menuToggle').click()
+      await check('menu')
+      await $(selector).click()
+    }
+    try {
+      await page.emulateMedia({reducedMotion:'reduce'})
+      for (const height of [590,430]) {
+        await page.setViewportSize({width:364,height})
+        await page.evaluate(()=>{sessionStorage.language='en-GB'})
+        await load({consent:{accepted:false}})
+        assert.deepEqual(await page.evaluate(()=>window.calls),[])
+        const notice=await $('#consent').innerText()
+        for (const term of ['full URL','title','link','source','unencrypted HTTP','127.0.0.1','duplicate','queued','token','identifiers','encrypt','HTTPS','icon'])
+          assert.ok(notice.includes(term),term)
+        assert.equal(await page.getByRole('link',{name:'View privacy policy'}).getAttribute('href'),'https://github.com/wuyueea/foltide/blob/main/PRIVACY.md')
+        if (height===430) await page.waitForSelector('html.tight')
+        await check('consent')
+        await load({})
+        assert.equal(await $('#connect').innerText(),'Connect to Foltide')
+        await check('pair')
+        await page.evaluate(()=>{sessionStorage.language='zh-TW'})
+        await load({inspect:english})
+        assert.equal(await $('#inboxLabel').innerText(),'Add to Inbox')
+        assert.equal(await $('#save').innerText(),'Collect')
+        assert.equal(await $('#title').getAttribute('placeholder'),'Leave blank to use the domain')
+        await check('collect')
+        await $('#collections summary').click()
+        await $('#filter').fill('Inbox')
+        await $('#filter').press('Enter')
+        assert.match(await $('#formError').innerText(),/reserved/)
+        await check('collections')
+        for (const id of ['tags','notes','sources']) {
+          await $('#'+id+' summary').click()
+          await check(id)
+        }
+        await menu('#disconnect')
+        await check('disconnect')
+        await $('#keep').click()
+        await load({inspect:{...english,lookup:active}})
+        assert.equal(await $('#heading').innerText(),'Saved')
+        await check('saved')
+        await $('#append').click()
+        await check('append')
+        await load({inspect:{...english,lookup:{...active,state:'deleted'}}})
+        assert.match(await $('#feedback').innerText(),/Trash/)
+        await check('trash')
+        const item={op:'blocked',url:address,title:'Pines',blocked:true,message:'Sync blocked.'}
+        await load({inspect:{...english,pending:[item,{op:'waiting',url:'https://lake.example/'}]}})
+        await check('queued')
+        await $('#viewQueue').click()
+        await check('queue')
+        await $('#queue [data-action=discard]').first().click()
+        await check('discard')
+        await $('#dismiss').click()
+        await load({inspect:{...english,offline:true}})
+        await check('offline')
+        await load({inspect:english},'chrome://newtab/')
+        assert.ok(await $('#restricted').isVisible())
+        await check('restricted')
+      }
+      for (const [tone,icon] of [['success','CircleCheck'],['warning','Clock'],['error','TriangleAlert'],[undefined,'Clock']]) {
+        await load({inspect:{...english,lastLink:{tone,message:'Link result'}}})
+        assert.equal(await $('#lastLink use').getAttribute('href'),'#'+icon)
+      }
+      // The worker completes this action in the old language. The following
+      // status check discovers that the library changed its preference.
+      for (const messageKey of ['wSaved','wUpdated']) {
+        await load({inspect:{...english,locale:'zh-CN'}})
+        await page.evaluate(fixture=>setFixture({fixture}),{
+          inspect:{...english,lookup:active},
+          submit:{saved:true,op:'save',locale:'zh-CN',messageKey,message:'旧语言消息',lookup:active},
+        })
+        await $('#save').click()
+        await $('#saved').waitFor()
+        await check(messageKey)
+        assert.equal(await $('#feedback').textContent(),messageKey==='wSaved'?'Saved':'Organization updated. Original content kept.')
+        assert.equal(await $('#feedback').evaluate(el=>el.classList.contains('sr-only')),messageKey==='wSaved')
+      }
+      for (const [messageKey,expected] of [
+        ['wRemoved','Removed from the sync queue. Saved resources are unchanged.'],
+        ['wDiscarded','Offline input discarded. The original resource is unchanged.'],
+        ['wStale','This item has changed. Refresh to check it.'],
+      ]) {
+        const item={op:'queued',url:address,title:'Pines',blocked:true,retained:messageKey==='wDiscarded'}
+        await load({inspect:{...english,locale:'zh-CN',pending:[item]}})
+        await $('#viewQueue').click()
+        await $('#queue [data-action=discard]').click()
+        await page.evaluate(fixture=>setFixture({fixture}),{
+          inspect:english,discard:{locale:'zh-CN',messageKey,message:'旧语言消息'},
+        })
+        await $('#confirmDiscard').click()
+        await $('#emptyQueue').waitFor()
+        assert.equal(await $('#feedback').textContent(),expected)
+        await check(messageKey)
+      }
+      for (const step of ['icon','confirm-icon']) {
+        const target=address+'/'+step
+        await load({inspect:{...english,locale:'zh-CN'}},target)
+        await $('#title').fill('Unsent draft')
+        const denied={locale:'en',unauthorized:true,message:'Pair again.'}
+        await page.evaluate(fixture=>setFixture({fixture}),{
+          inspect:{...english,unauthorized:true},icon:{locale:'zh-CN',url:target,ticket:'sample'},[step]:denied,
+        })
+        await $('#getIcon').click()
+        await $('#pair').waitFor()
+        await check(step+' authorization expired')
+        assert.equal(await $('#feedback').textContent(),'Pair again.')
+        assert.ok(await $('#save').isHidden())
+        assert.equal((await sent('confirm-icon')).length,step==='icon'?0:1)
+        assert.equal(await page.evaluate(async url=>{
+          const key='draft:'+url
+          return (await chrome.storage.session.get(key))[key]?.value.title
+        },target),'Unsent draft')
+      }
+      await load({inspect:{...english,pending:[{op:'legacy',url:address,message:'保留旧消息'}]}})
+      assert.equal(await $('#promise').innerText(),'保留旧消息')
+      await page.evaluate(fixture=>setFixture({fixture}),{inspect:{...english,locale:'zh-CN',unauthorized:true}})
+      await $('#menuToggle').click()
+      await $('#refresh').click()
+      await $('#pair').waitFor()
+      assert.equal(await $('html').getAttribute('lang'),'zh-CN')
+      assert.equal(await $('#connect').innerText(),'连接 Foltide')
+    } finally {
+      await page.evaluate(()=>{delete sessionStorage.language})
+      await page.setViewportSize({width:364,height:590})
+      await page.emulateMedia({reducedMotion:'no-preference'})
+    }
+  })
+  await t.test('后台保护失败时显示原因并保留本页输入',async()=>{
+    const error='本地加密不可用，无法暂存。'
+    const address='https://lake.example/storage'
+    await open(address)
+    await page.evaluate(fixture=>chrome.storage.session.set({fixture}),{inspect,submit:{error}})
+    await $('#title').fill('保留本次输入')
+    await $('#save').click()
+    await page.waitForFunction(()=>!document.querySelector('#actions').inert)
+    assert.equal(await $('#formError').innerText(),error)
+    assert.equal(await $('#title').inputValue(),'保留本次输入')
+    await open(address)
+    assert.equal(await $('#title').inputValue(),'保留本次输入')
+  })
+  await t.test('R2-4 · 透明站标按主题补底，满幅方块仅撞色时描边，低清图限放，切换视图清除分析结果',async()=>{
     const samples = await page.evaluate(()=>[
       ['black',16,'#000','circle',true,false],
       ['white',128,'#fff','circle',false,true],
       ['color',128,'#00adff','circle',false,false],
       ['opaque',32,'#888','square',false,false],
       ['blue',64,'#00f','square',true,false],
+      ['black-square',128,'#000','square',true,false],
+      ['white-square',128,'#fff','square',false,true],
+      ['rounded',128,'#fff','rounded',false,true],
+      ['hollow',64,'#000','hollow',true,false],
       ['thin',16,'#606060','circle',true,false],
       ['solid',16,'#606060','square',false,false],
       ['empty',16,'transparent','square',false,false],
@@ -105,25 +374,34 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
         ctx.beginPath()
         ctx.arc(size/2,size/2,size*.38,0,Math.PI*2)
         ctx.fill()
-      } else ctx.fillRect(0,0,size,size)
-      return {name,size,dark,light,icon:canvas.toDataURL()}
+      } else if (shape==='rounded') {
+        ctx.beginPath()
+        ctx.roundRect(0,0,size,size,size/8)
+        ctx.fill()
+      } else {
+        ctx.fillRect(0,0,size,size)
+        if (shape==='hollow') ctx.clearRect(size/4,size/4,size/2,size/2)
+      }
+      const fullBleed=shape==='square' && color!=='transparent'
+      return {name,size,dark,light,fullBleed,icon:canvas.toDataURL()}
     }))
     const site=$('#site')
     const cleared=async()=>assert.deepEqual(await site.evaluate(el=>[
       el.querySelector('canvas')!==null,el.dataset.contrastDark ?? null,el.dataset.contrastLight ?? null,
-      el.style.getPropertyValue('--icon-w'),el.style.getPropertyValue('--icon-h'),
-    ]),[false,null,null,'',''])
+      el.dataset.fullBleed ?? null,el.style.getPropertyValue('--icon-w'),el.style.getPropertyValue('--icon-h'),
+    ]),[false,null,null,null,'',''])
     try {
       for (const [theme,system,height] of [['light','dark',631],['dark','light',631],['system','light',430],['system','dark',430]]) {
         await page.emulateMedia({colorScheme:system,reducedMotion:'reduce'})
         await page.setViewportSize({width:height===631?1280:364,height})
         inspect.theme=theme
         const mode=theme==='system'?system:theme
-        for (const {name,size,icon,dark,light} of samples) {
+        for (const {name,size,icon,dark,light,fullBleed} of samples) {
           inspect.lookup.icon=icon
           await open('https://lake.example/icon')
           await $('#site canvas').waitFor()
-          const backed=mode==='dark'?dark:light
+          const collision=mode==='dark'?dark:light
+          const backed=collision && !fullBleed
           const edge=Math.min(backed?27:31,size*1.25)
           const actual=await site.evaluate((el,mode)=>{
             const style=getComputedStyle(el),canvas=el.querySelector('canvas')
@@ -133,15 +411,23 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
             document.body.append(reference)
             const backing=getComputedStyle(reference).backgroundColor
             reference.remove()
-            return {backing,values:[el.dataset.contrastDark,el.dataset.contrastLight,
+            const overlay=getComputedStyle(el,'::after')
+            return {backing,shadow:overlay.boxShadow,frame:[overlay.width,overlay.height],
+              values:[el.dataset.contrastDark,el.dataset.contrastLight,
+              el.dataset.fullBleed,style.overflow,parseFloat(style.borderRadius)>0,
               el.style.getPropertyValue('--icon-w'),el.style.getPropertyValue('--icon-h'),
               style.backgroundColor,style.padding,style.boxShadow,el.offsetWidth,el.offsetHeight,
               canvas.offsetWidth,canvas.offsetHeight,getComputedStyle(canvas).objectFit]}
           },mode)
-          assert.deepEqual(actual.values,[String(dark),String(light),size+'px',size+'px',
+          assert.deepEqual(actual.values,[String(dark),String(light),String(fullBleed),'hidden',true,size+'px',size+'px',
             backed?actual.backing:'rgba(0, 0, 0, 0)',backed?'2px':'0px','none',31,31,edge,edge,'contain'],
             [theme,system,name].join('/'))
-          if (['black','white','color'].includes(name)) await snap([theme,system,name].join('-'))
+          if (collision && fullBleed) {
+            assert.match(actual.shadow,/inset/)
+            assert.match(actual.shadow,/0px 0px 0px 1px/)
+            assert.deepEqual(actual.frame,['31px','31px'])
+          } else assert.equal(actual.shadow,'none')
+          if (['black','white','color','black-square','white-square'].includes(name)) await snap([theme,system,name].join('-'))
         }
       }
       await $('#menuToggle').click()
@@ -196,7 +482,7 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   await t.test('链接结果按成功、等待、错误分别提示，返回当前页不重复播报',async()=>{
     for (const [message,kind] of [['链接已放入收集箱','success'],['链接已暂存，等待同步','waiting'],
       ['链接仍在回收站','error'],['保存失败，请重试','error']]) {
-      inspect.lastLink={message,sourceUrl:url}
+      inspect.lastLink={message,sourceUrl:url,tone:kind==='waiting'?'warning':kind}
       inspect.theme='light'
       await open()
       const notice=$('#lastLink')
@@ -234,6 +520,8 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
     }
     await $('#collections summary').click()
     await reject('收集箱',true)
+    await reject('  ＩＮＢＯＸ  ',true)
+    for (const name of ['All Resources','PINNED','Recent',' Trash ']) await reject(name)
     await reject('湖'.repeat(41),true)
     await reject('收集箱')
     await $('#filter').fill('摄影')
@@ -336,7 +624,8 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
       await ready()
     }
   })
-  assert.equal(await $('#toSettings').getAttribute('href'),inspect.origin+'/#view=extension-settings')
+  assert.equal(await $('#origin').inputValue(),'http://127.0.0.1:12345')
+  assert.equal(await $('#toSettings').getAttribute('href'),'http://127.0.0.1:12345/#view=extension-settings')
   for (const value of ['https://lake.example','http://127.0.0.1:9000/x','http://127.0.0.1:65536']) {
     await $('#origin').fill(value)
     assert.equal(await $('#toSettings').getAttribute('href'),null)
@@ -829,6 +1118,20 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   await $('#title').fill('改名')
   assert.equal(await $('#site canvas').count(),1)
   inspect.lookup.icon = dataUrl
+  await t.test('HTTP 网页仍能展示缓存并收藏，仅禁用手动取标',async()=>{
+    const address='http://lake.example/article'
+    await open(address)
+    await $('#site canvas').waitFor()
+    assert.ok(await $('#getIcon').isDisabled())
+    assert.match(await $('#identity').innerText(),/仅.*HTTPS/)
+    await snap('http-cached')
+    await $('#getIcon').evaluate(el=>el.click())
+    await $('#save').click()
+    await page.getByRole('alert').filter({hasText:'服务暂时不可用'}).waitFor()
+    assert.deepEqual(await sent('icon'),[])
+    assert.deepEqual(await sent('confirm-icon'),[])
+    assert.equal((await sent('submit'))[0].input.url,address)
+  })
   fixture.icon = {url:url+'2',dataUrl,ticket:'sample'}
   await open()
   await $('#site canvas').waitFor()
@@ -946,7 +1249,7 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
       delete fixture.discard
     }
   })
-  inspect.pending = [{op:'third',link:true,url:'https://other.example/',sourceUrl:url,message:'已暂存，等待同步'}]
+  inspect.pending = [{op:'third',link:true,url:'https://other.example/',sourceUrl:url,messageKey:'wWaiting',message:'已暂存，等待同步'}]
   inspect.offline = true
   await open()
   assert.match(await $('#waitingCount').innerText(),/1 项待同步/)
@@ -960,6 +1263,10 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   await $('#back').click()
   assert.equal(await $('#save').innerText(),'暂存')
   assert.equal(await $('#title').inputValue(),'改名')
+  delete inspect.pending[0].messageKey
+  await open()
+  await $('#waitingCount').click()
+  assert.equal(await $('#queue .tools small').innerText(),'已暂存，等待同步')
   await open('https://lake.example/keyboard')
   await $('#notes summary').click()
   await $('#note').fill('第一行')
@@ -993,7 +1300,9 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   // viewport. Trigger the toolbar action twice and grow it to Chrome's cap.
   inspect.pending = []
   inspect.offline = false
-  await page.evaluate(fixture=>chrome.storage.session.set({fixture}),fixture)
+  await page.evaluate(fixture=>chrome.storage.session.set({fixture}),{
+    ...fixture,consent:{accepted:false},'accept-consent':{accepted:true},
+  })
   await page.route('https://toolbar.example/**',route=>route.fulfill({
     contentType:'text/html',body:'<meta charset="utf-8"><title>高山湖泊</title>',
   }))
@@ -1015,6 +1324,14 @@ test('Chrome 弹窗 · 草稿、增量归属、待处理和按需字段',async t
   }
   for (let i=0;i<2;i++) {
     await action.open()
+    if (!i) {
+      await until(()=>action.evaluate(`innerWidth===364 && scrollY===0 &&
+        document.querySelector('#consent').checkVisibility() &&
+        document.querySelector('#acceptConsent').getBoundingClientRect().bottom<=innerHeight`),'真实工具栏首次告知完整显示')
+      await action.evaluate('document.getElementById("acceptConsent").click()')
+      await until(()=>action.evaluate('document.activeElement.id==="title"'),'真实工具栏同意后进入收藏')
+      await action.evaluate(`chrome.storage.session.set({fixture:${JSON.stringify(fixture)}})`)
+    }
     await fit()
     assert.equal(await action.evaluate('document.activeElement.id'),'title')
     if (i===1) {

@@ -1,3 +1,4 @@
+import {useMessages} from './messages'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Check, X } from 'lucide-react'
 import { CollectionDialog, useDraft } from '../../packages/ui/CollectionDialog'
@@ -29,6 +30,7 @@ export function Tags(props:TagProps) {
 
 type Addition = TagProps & Required<Pick<TagProps,'targets'|'organization'|'apply'>>
 function AddTag({tags,close,targets,organization,apply,invalid}:Addition) {
+  const m=useMessages()
   const [picks,select] = useState<Tag[]>([])
   const draft = useDraft('')
   const input = useRef<HTMLInputElement>(null)
@@ -44,7 +46,7 @@ function AddTag({tags,close,targets,organization,apply,invalid}:Addition) {
   const stale = !locked && selected.find(tag=>tag.id ? !current.has(tag.id) : names.has(normalize(tag.name)))
   const key = normalize(clean(draft.committed))
   const choices = tags.filter(tag=>normalize(tag.name).includes(key))
-  const issue = draft.committed.trim() && tagError(draft.committed)
+  const issue = draft.committed.trim() && tagError(draft.committed,m.locale)
   function parse(value:string) {
     const chosen = new Map(selected.map(tag=>[normalize(tag.name),tag]))
     for (const name of value.split(splitTags).map(clean)) {
@@ -58,8 +60,8 @@ function AddTag({tags,close,targets,organization,apply,invalid}:Addition) {
   const tooMany = count>32768
   const skipped = tooMany ? 0 : targets.reduce((total,item)=>
     total+proposal.filter(tag=>item.tags.includes(tag.id)).length,0)
-  const error = issue || (stale ? '「'+stale.name+'」已变化，请移除后重新选择' :
-    tooMany ? '关联数量过多，请减少标签或资源' : attempted && !busy ? problem : '')
+  const error = issue || (stale ? m.fmt(m.staleTag,{name:stale.name}) :
+    tooMany ? m.tooManyLinks : attempted && !busy ? problem : '')
   function update(next:Tag[]) {
     setAttempted(false)
     select(next)
@@ -95,17 +97,17 @@ function AddTag({tags,close,targets,organization,apply,invalid}:Addition) {
     if (error) document.getElementById('add-tags-error')?.scrollIntoView({block:'nearest'})
   },[error])
   const canClose = !locked || (!busy && retryTags?.readOnly)
-  return <CollectionDialog kind="add-tags" title="添加标签" close={canClose ? close : undefined}>
+  return <CollectionDialog kind="add-tags" title={m.addTags} close={canClose ? close : undefined}>
     <div className="add-tags-body">
-      <p className="add-tags-description">{targets.length===1 ? targets[0].title : '已选 '+targets.length+' 项'} · 保留原有标签</p>
+      <p className="add-tags-description">{targets.length===1 ? targets[0].title : m.selectedItems(targets.length)} · {m.keepTags}</p>
       <div className="add-tags-entry" onClick={e=>{if (e.target===e.currentTarget) input.current?.focus()}}>
         {selected.map(tag=><button key={tag.id || 'new-'+tag.name} disabled={locked}
-          aria-label={'移除标签 '+tag.name} onClick={()=>toggle(tag)}>
-          <span>{tag.name}</span>{!tag.id && <small>新</small>}<X size={13}/>
+          aria-label={m.removeTag+tag.name} onClick={()=>toggle(tag)}>
+          <span>{tag.name}</span>{!tag.id && <small>{m.newLabel}</small>}<X size={13}/>
         </button>)}
-        <input ref={input} aria-label="标签名称" data-initial readOnly={locked}
+        <input ref={input} aria-label={m.tagName} data-initial readOnly={locked}
           aria-invalid={!!issue} aria-describedby={error ? 'add-tags-error' : 'add-tags-count'}
-          placeholder={selected.length ? '继续输入…' : '搜索、新建或批量粘贴…'}
+          placeholder={selected.length ? m.continueTyping : m.searchTags}
           {...draft.input} onInput={()=>setAttempted(false)}
           onPaste={event=>{
             if (locked || draft.pending.current) return
@@ -126,22 +128,22 @@ function AddTag({tags,close,targets,organization,apply,invalid}:Addition) {
       <div className="add-tags-suggestions">
         {choices.map(tag=>{
           const chosen = selected.some(item=>item.id===tag.id)
-          return <button key={tag.id} disabled={locked} aria-label={'选择标签 '+tag.name}
+          return <button key={tag.id} disabled={locked} aria-label={m.chooseTag+tag.name}
             aria-pressed={chosen} onClick={()=>toggle(tag)}>{chosen && <Check size={13}/>}<span>{tag.name}</span></button>
         })}
         {key && !issue && !names.has(key) && <button className="confirm-tag" disabled={locked}
-          onClick={()=>accept(draft.committed)}>确认输入</button>}
+          onClick={()=>accept(draft.committed)}>{m.confirmInput}</button>}
       </div>
-      {error && <p id="add-tags-error" role="alert">{invalid && retryTags ? '选区已变化，仅核对原操作，不再提交' : error}
-        {cacheFailure && retryTags && '，仅在本页保留，刷新可能丢失'}</p>}
-      <p role="status" id="add-tags-count">{count && !tooMany ? '新增 '+(count-skipped)+' 个关联，跳过 '+skipped+' 个已有关联' :
-        '可用逗号、分号或换行分隔多个标签。'}</p>
+      {error && <p id="add-tags-error" role="alert">{invalid && retryTags ? m.selectionChanged : error}
+        {cacheFailure && retryTags && m.pageOnly}</p>}
+      <p role="status" id="add-tags-count">{count && !tooMany ? m.fmt(m.newLinks,{added:count-skipped,skipped}) :
+        m.separators}</p>
     </div>
     <div className="add-tags-actions">
-      <button className="plain" disabled={!canClose} onClick={close}>{retryTags?.readOnly ? '关闭' : '取消'}</button>
+      <button className="plain" disabled={!canClose} onClick={close}>{retryTags?.readOnly ? m.close : m.cancel}</button>
       <button className="action" disabled={busy || !retryTags && (invalid || !!issue || !!stale || tooMany || count===skipped || locked)}
-        aria-label={retryTags ? undefined : '确认添加标签'} onClick={submit}>
-        {busy ? '处理中' : retryTags ? retryTags.readOnly ? '重新读取' : invalid ? '核对原操作' : '核对并重试' : '确认添加'}
+        aria-label={retryTags ? undefined : m.confirmTags} onClick={submit}>
+        {busy ? m.processing : retryTags ? retryTags.readOnly ? m.reread : invalid ? m.checkOriginal : m.checkRetry : m.confirmAdd}
       </button>
     </div>
   </CollectionDialog>

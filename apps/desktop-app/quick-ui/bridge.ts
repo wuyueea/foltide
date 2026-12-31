@@ -1,15 +1,17 @@
 import type { IconId } from '../../../packages/ui/collectionIcons'
+import type { Locale } from '../../../packages/ui/i18n'
 
 export type Field = 'url' | 'title' | 'note' | 'sourceName' | 'sourceUrl' | 'filter' | 'tagInput'
 type Named = {id:string, name:string}
 export type State = Record<Field,string> & {
   seq:number, expanded:string, theme:'light'|'dark', mode:string, message:string,
-  site:string, siteColor:number, icon:string, image:string|null, iconError:string,
+  locale:Locale, iconState:'idle'|'fetching'|'updated'|'retry',
+  site:string, siteColor:number, image:string|null, iconError:string,
   urlError:string, sourceError:string, filterError:string, tagError:string,
   readOnlyTitle:string|null, maxHeight:number, visible:boolean, draft:boolean,
   pending:boolean, pendingUrl:string|null, writing:boolean, confirming:boolean, inbox:boolean,
   originalInbox:boolean, existing:boolean, occupied:boolean, showBody:boolean, openLibrary:boolean,
-  iconEnabled:boolean, saveEnabled:boolean, saveLabel:string, compact:boolean, fetching:boolean,
+  iconEnabled:boolean, saveEnabled:boolean, compact:boolean, checkingResult:boolean,
   collections:(Named & {icon:IconId|null, color:string|null})[], tags:Named[],
   selectedGroups:Record<string,string>, selectedTags:Record<string,string>,
   originalGroups:string[], originalTags:string[], newGroups:string[], newTags:string[],

@@ -1,4 +1,5 @@
 import { read, send, type Command } from './bridge'
+import { quickMessages } from './messages'
 import { all, find, focusField, measure } from './interaction'
 
 // Only the shell's isolated stdio harness requests this report. The keyboard
@@ -46,18 +47,26 @@ export async function control(id:number,command:Command) {
   const viewport=find('.viewport')!
   const chip=find('.tag-editor-box button'),tag=find('#tags'),suggestion=find('.suggestions button')
   const image=document.querySelector<HTMLImageElement>('.site-slot img')
-  const [red,,,alpha]=pixel(find('.site-slot')!)
+  const slot=find('.site-slot')!,slotStyle=getComputedStyle(slot),overlay=getComputedStyle(slot,'::after')
+  const [red,,,alpha]=pixel(slot)
   const list=find('.groups'),veil=find('.veil'),icon=find('#getIcon')!
   const note=document.querySelector('textarea')
   const box=(node:HTMLElement|null)=>node?.getBoundingClientRect()
   const source=find('#sourceUrl')
   const error=find('#icon-error')
+  const overflow=all('html,body,main,header,.viewport,.content,.fields,.address,footer,footer label,button,.veil section')
+    .filter(node=>node.scrollWidth>node.clientWidth+1 ||
+      (node.matches('button,header,footer,footer label') && node.scrollHeight>node.clientHeight+1))
+    .map(node=>node.id || node.className || node.tagName)
   const ui={
+    lang:document.documentElement.lang,text:document.body.innerText,overflow,iconState:state.iconState,
+    labels:all('[title],[aria-label],[placeholder],[aria-description]').flatMap(node=>
+      ['title','aria-label','placeholder','aria-description'].flatMap(name=>node.hasAttribute(name)?[node.getAttribute(name)]:[])),
     width:window.innerWidth,height:window.innerHeight,theme:document.documentElement.dataset.mode,
     header:find('header')!.offsetHeight,footer:find('main > footer')!.offsetHeight,
     contentEnabled:!viewport.closest('[inert]'),modalTitle:find('#modal-title')?.textContent??null,
     backdropWidth:veil?.offsetWidth??0,backdropRed:veil?pixel(find('main')!,veil)[0]:-1,
-    sourceError:state.sourceError,sourceDescription:source?.getAttribute('aria-description') || '来源网址',
+    sourceError:state.sourceError,sourceDescription:source?.getAttribute('aria-description') || quickMessages(state.locale).sourceUrl,
     urlError:state.urlError,noteSummary:find('#row-note span')?.textContent,
     // HTML textarea normalizes CRLF to LF. Report a position in the original draft.
     noteCaret:note ? (note.selectionStart===note.value.length ? state.note.length : note.selectionStart) : 0,
@@ -66,11 +75,13 @@ export async function control(id:number,command:Command) {
     suggestion:suggestion?.textContent??null,suggestionTop:box(suggestion)?.top,suggestionBottom:box(suggestion)?.bottom,
     viewBottom:box(viewport)!.bottom,fieldHeight:find('.content')!.offsetHeight,
     icon:icon.textContent,iconEnabled:icon.matches(':enabled'),iconWidth:icon.offsetWidth,
-    slotWidth:find('.site-slot')!.offsetWidth,iconError:error?.textContent || '',hasImage:!!image?.naturalWidth,
+    slotWidth:slot.offsetWidth,iconError:error?.textContent || '',hasImage:!!image?.naturalWidth,
     imageNaturalWidth:image?.naturalWidth??0,imageWidth:image?.offsetWidth??0,
     iconBacking:!alpha ? 'none' : red>170 ? 'light' : 'dark',
+    iconFullBleed:slot.dataset.fullBleed,iconOverflow:slotStyle.overflow,iconRadius:slotStyle.borderRadius,
+    iconPadding:slotStyle.padding,iconShadow:overlay.boxShadow,iconFrame:[overlay.width,overlay.height],
     inlineError:!!error && box(error)!.bottom<=box(find('#row-collections'))!.top,
-    saveEnabled:!!find('#save:enabled'),bodyScroll:viewport.scrollTop,groupScroll:list?.scrollTop??0,
+    saveLabel:find('#save')!.textContent,saveEnabled:!!find('#save:enabled'),bodyScroll:viewport.scrollTop,groupScroll:list?.scrollTop??0,
     listHeight:list?.offsetHeight??0,groupOverflow:!!list && list.scrollHeight>list.clientHeight,
     groups:all('.groups button').map(el=>({
       text:el.querySelector('span')?.textContent,glyph:el.dataset.glyph,locked:el.matches(':disabled'),

@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 record BookmarkRequest(string Html, JsonElement MapFolders, string[]? SelectedFolders, string? Preview);
-record Bookmark(string Title, string Url, string? Folder, string? Reason = null);
+record Bookmark(string Title, string Url, string? Folder, string? Reason = null, string? ReasonCode = null);
 record BookmarkFolder(string Name, bool Reuse, string? CollectionId);
 
 sealed partial class Library
@@ -25,7 +25,7 @@ sealed partial class Library
     {
         var name = CleanName(string.Concat(CleanName(raw).EnumerateRunes().Take(40)));
         if (!NameKey(name).EnumerateRunes().Any(NameContent)) return "导入的书签";
-        return NameKey(name) is "全部资源" or "已固定" or "收集箱" ? name + "（导入）" : name;
+        return IsReservedCollectionName(name) ? name + "（导入）" : name;
     }
 
     static IEnumerable<Bookmark> ParseBookmarks(string html, Func<string,string> folder)
@@ -49,7 +49,8 @@ sealed partial class Library
 
     public IResult Bookmarks(BookmarkRequest request, bool apply)
     {
-        if (string.IsNullOrWhiteSpace(request.Html)) return Results.BadRequest(new {error="请选择浏览器导出的书签 HTML。"});
+        if (string.IsNullOrWhiteSpace(request.Html))
+            return Results.BadRequest(new {error="请选择浏览器导出的书签 HTML。",errorCode="bookmarks.empty_html"});
         var map = request.MapFolders;
         if (map.ValueKind is JsonValueKind.Array && map.EnumerateArray().All(e=>e.ValueKind==JsonValueKind.String))
             request = request with {SelectedFolders=map.EnumerateArray().Select(e=>e.GetString()!).ToArray()};
@@ -102,20 +103,26 @@ sealed partial class Library
                 foreach (var item in ParseBookmarks(request.Html,Folder))
                 {
                     if (Address(item.Url) is not { } address)
-                        invalid.Add(item with {Reason="需要有效的 HTTP 或 HTTPS 网址，且不能含登录信息。"});
-                    else if (!seen.Add(ResourceAddress.ComparisonKey(address.Key))) duplicates.Add(item with {Reason="文件内重复"});
+                        invalid.Add(item with {Reason="需要有效的 HTTP 或 HTTPS 网址，且不能含登录信息。",ReasonCode="bookmarks.invalid_url"});
+                    else if (!seen.Add(ResourceAddress.ComparisonKey(address.Key)))
+                        duplicates.Add(item with {Reason="文件内重复",ReasonCode="bookmarks.duplicate_in_file"});
                     else if (addresses.TryGetValue(ResourceAddress.ComparisonKey(address.Key),out var deleted))
                     {
-                        if (deleted == null) invalid.Add(item with {Reason="多条旧记录使用同一地址"});
-                        else if (deleted.Value) inRecycleBin.Add(item with {Reason="原地址仍在回收站"});
-                        else duplicates.Add(item with {Reason="资源库已有此地址"});
+                        if (deleted == null)
+                            invalid.Add(item with {Reason="多条旧记录使用同一地址",ReasonCode="bookmarks.ambiguous_address"});
+                        else if (deleted.Value)
+                            inRecycleBin.Add(item with {Reason="原地址仍在回收站",ReasonCode="bookmarks.in_recycle_bin"});
+                        else duplicates.Add(item with {Reason="资源库已有此地址",ReasonCode="bookmarks.already_in_library"});
                     }
                     else newItems.Add(item.Title.EnumerateRunes().Any(Visible) ? item : item with {Title=address.Title});
                 }
             }
-            catch (RegexMatchTimeoutException) { return Results.BadRequest(new {error="无法解析书签格式。"}); }
+            catch (RegexMatchTimeoutException)
+            {
+                return Results.BadRequest(new {error="无法解析书签格式。",errorCode="bookmarks.parse_timeout"});
+            }
             if (newItems.Count+duplicates.Count+invalid.Count+inRecycleBin.Count==0)
-                return Results.BadRequest(new {error="未找到浏览器书签。"});
+                return Results.BadRequest(new {error="未找到浏览器书签。",errorCode="bookmarks.none_found"});
             var mapping = folders.Values.Distinct().ToArray();
             var preview = PlanDigest(new {newItems,duplicates,inRecycleBin,invalid,mapping});
             if (!apply) return Results.Ok(new {preview,newItems,duplicates,inRecycleBin,invalid,folders=mapping});
@@ -170,9 +177,9 @@ sealed partial class Library
         }
     }
 
-    static Resource InsertResource(SqliteCommand query,string url,string key,string title)
+    static Resource InsertResource(SqliteCommand query,string url,string key,string title,string? id=null)
     {
-        var id = Guid.NewGuid().ToString();
+        id ??= Guid.NewGuid().ToString();
         query.Parameters.Clear();
         query.CommandText = "INSERT INTO resources(id,url,title,created,version,address_key) VALUES($id,$url,$title,$created,1,$key)";
         query.Parameters.AddWithValue("$id",id);

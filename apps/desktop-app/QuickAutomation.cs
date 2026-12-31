@@ -21,7 +21,7 @@ sealed partial class QuickWindow
         {
             selectedGroups.Clear();
             foreach (string id in command.CollectionIds)
-                if (!OriginalGroup(id)) selectedGroups[id]=Groups.FirstOrDefault(x=>x.Id==id)?.Name ?? "不可用集合";
+                if (!OriginalGroup(id)) selectedGroups[id]=Groups.FirstOrDefault(x=>x.Id==id)?.Name ?? DesktopLocale.UnavailableGroup.Text;
         }
         if (command.NewCollections!=null) {newGroups.Clear();newGroups.AddRange(command.NewCollections);}
         if (command.Tags!=null)
@@ -33,7 +33,7 @@ sealed partial class QuickWindow
         {
             selectedTags.Clear();
             foreach (string id in command.TagIds)
-                if (!OriginalTag(id)) selectedTags[id]=AvailableTags.FirstOrDefault(x=>x.Id==id)?.Name ?? "不可用标签";
+                if (!OriginalTag(id)) selectedTags[id]=AvailableTags.FirstOrDefault(x=>x.Id==id)?.Name ?? DesktopLocale.UnavailableTag.Text;
         }
         if (command.Field=="filter") Edit("filter",command.Value ?? "");
         if (command.Field=="tagInput") Edit("tagInput",command.Value ?? "");
@@ -68,7 +68,7 @@ sealed partial class QuickWindow
     {
         if (integrate) throw new InvalidOperationException();
         await Prewarm();
-        if (unavailable!=null) return new {error=unavailable};
+        if (unavailable!=null) return new {error=unavailable.Value.Text};
         if (command.Type!="inspect") result=null;
         if (confirming && command.Type is not ("inspect" or "capture" or "cancel-clear" or "key" or "hide" or "theme" or "limits"))
             throw new InvalidOperationException();
@@ -140,7 +140,7 @@ sealed partial class QuickWindow
         ui["dpi"]=DeviceDpi;
         ui["udf"]=view.CoreWebView2.Environment.UserDataFolder;
         ui["source"]=view.CoreWebView2.Source;
-        return new {ui,Visible,Draft,url,title,note,inbox=inbox || OriginalInbox,sourceName,sourceUrl,
+        return new {ui,locale=DesktopLocale.Current,Visible,Draft,url,title,note,inbox=inbox || OriginalInbox,sourceName,sourceUrl,
             collections=Groups,collectionIds=selectedGroups.Keys,collectionNames=GroupNames,
             tagIds=selectedTags.Keys,TagNames,Pending,pendingUrl=session.Pending?.Url,
             snapshot.Focus,expanded,site=Letter,SiteColor,ReadOnlyTitle,fieldHeight=ui["fieldHeight"],

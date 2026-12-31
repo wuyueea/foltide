@@ -47,6 +47,14 @@ sealed partial class Library
     // Same edge whitespace and zero-width space handling as the name editor.
     const string Edges = " \t\n\v\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
     static string CleanName(string name) => name.Replace("\u200B","").Trim(Edges.ToCharArray());
+
+    static bool IsReservedCollectionName(string name,bool legacy=false) => NameKey(name) switch
+    {
+        "全部资源" or "收集箱" or "已固定" => true,
+        "最近收藏" or "回收站" or "all resources" or "inbox" or "pinned" or "recent" or "trash" => !legacy,
+        _ => false
+    };
+
     // Persist only glyphs renderable by packages/ui/collectionIcons.ts.
     static readonly HashSet<string> Icons = new("""
         Folder Star Heart Bookmark House Inbox Tag Pin Link Globe Layers Clock
@@ -62,6 +70,10 @@ sealed partial class Library
         FolderOpen Flag Lightbulb Sparkles Box Feather HardDrive Monitor Smartphone Wifi
         BriefcaseBusiness ChartNoAxesCombined CalendarDays ClipboardList MessagesSquare Files TreePine CookingPot ShoppingBag
         """.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries));
+
+    static readonly string[] CollectionColors = [
+        "neutral","pine","blue","purple","rose","amber","slate","red","orange","lime","teal","violet"
+    ];
 
     static bool NameContent(Rune rune) =>
         !Rune.IsWhiteSpace(rune) && Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Control or UnicodeCategory.Format)
@@ -134,9 +146,7 @@ sealed partial class Library
             if (command.Kind is "create-tag" or "rename-tag")
                 return command.Icon == null && command.Color == null && command.CollectionId == null &&
                     (command.Kind == "create-tag" ? command.Version == null : command.Version > 0);
-            if (command.Icon == null || !Icons.Contains(command.Icon) ||
-                command.Color is not ("neutral" or "pine" or "blue" or "purple" or "rose" or "amber" or "slate" or
-                    "red" or "orange" or "lime" or "teal" or "violet")) return false;
+            if (command.Icon == null || !Icons.Contains(command.Icon) || !CollectionColors.Contains(command.Color)) return false;
             return command.Kind == "create"
                 ? command.CollectionId == null && command.Version == null
                 : !string.IsNullOrEmpty(command.CollectionId) && command.Version > 0;
@@ -194,8 +204,10 @@ sealed partial class Library
 
         public bool Duplicate(string id,string name,bool historical=false)
         {
-            var key = NameKey(name);
-            return key is "全部资源" or "收集箱" or "已固定" ||
+            // Replay and appearance-only edits may retain a formerly valid name.
+            // A different spelling, even with the same key, is a new name.
+            var unchanged = Collections.GetValueOrDefault(id)?.Name == name;
+            return IsReservedCollectionName(name,historical || unchanged) ||
                 Collections.Values.Any(other => other.Id != id && SameName(other.Name,name,historical));
         }
 

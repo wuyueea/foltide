@@ -1,15 +1,18 @@
+import type {Locale} from '../../packages/ui/i18n'
+import {messages, useMessages} from './messages'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { address, sameAddress } from './address'
+import { address, sameAddress } from '../../packages/ui/address'
 import { confirmLinks, linkForm, removeUnavailable, reviseLinks, sameLinks, tagConflict, type Links, type Picks, type Reconciled } from './detailLinks'
 import { normalizeCaptureTags, tagError } from './tagInput'
 import type { CaptureForm } from './CaptureDetails'
 import type { Confirmation, Relations } from './organization'
 
-export const labels = {
-  title:'名称', url:'网址', description:'描述', note:'备注', sourceName:'来源名称', sourceUrl:'来源网址',
+export function labels(locale:Locale) {
+  const {title,url,description,note,sourceName,sourceUrl}=messages(locale)
+  return {title,url,description,note,sourceName,sourceUrl}
 }
-export type Field = keyof typeof labels
-export const fields = Object.keys(labels) as Field[]
+export const fields=['title','url','description','note','sourceName','sourceUrl'] as const
+export type Field=typeof fields[number]
 type PartialFields<T> = Partial<Record<Field,T>>
 export type Item = Record<Field,string> & {
   id:string, created:string, version:number, versions:Record<Field,number>,
@@ -61,9 +64,10 @@ export function submittedLinks(d:Draft) {
   return d.reconciled ? d.reconciled.links : d.command?.links
 }
 
-function linkWarning(removed:string[],links:Links|undefined,relations:Relations) {
-  const message = removed.length ? removed.join('、')+'，已取消对应修改' : undefined
-  const checkTags = !!tagConflict(links,relations)
+function linkWarning(removed:string[],links:Links|undefined,relations:Relations,locale:Locale) {
+  const m=messages(locale)
+  const message = removed.length ? removed.join(m.separator)+m.changesDropped : undefined
+  const checkTags = !!tagConflict(links,relations,locale)
   return message || checkTags ? {message,checkTags} : undefined
 }
 
@@ -101,11 +105,12 @@ function sync(d:Draft,item:Item,composing?:Field):Draft {
   return {...d,base,values,choices,dirty}
 }
 
-export function validate(field:Field,value:string) {
-  if (value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) return '包含无效字符'
-  if (field==='title' && !/[^\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(value)) return '请输入可见的名称'
+export function validate(field:Field,value:string,locale:Locale='zh-CN') {
+  const m=messages(locale)
+  if (value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) return m.invalidChars
+  if (field==='title' && !/[^\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(value)) return m.needTitle
   if ((field==='url' || field==='sourceUrl' && value) && !address(value)) {
-    return '请输入完整的 HTTP 或 HTTPS 网址，不含用户名和密码'
+    return m.invalidUrl
   }
 }
 
@@ -123,6 +128,7 @@ function snapshot(d:Draft):Snapshot[] {
 }
 
 export function useEditing({request,reload,scope,items,relations,latestRelations}:Options) {
+  const m=useMessages()
   const state = useRef<Record<string,Draft>>({})
   const [drafts,setDrafts] = useState(state.current)
   const composingField = useRef<{id:string,field:Field}|undefined>(undefined)
@@ -159,7 +165,7 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
         if (!item) continue
         const base = {...item,...before,versions:{...item.versions,...command.versions}}
         const previous = items.find(row=>row.id===duplicate)
-        const message = previous ? '上次提交时已被「'+previous.title+'」使用' : '上次提交未通过，请修正'
+        const message = previous ? m.fmt(m.previousOwner,{name:previous.title}) : m.previousFailed
         const submitted = {...draft(base),command,reconciled,links:reconciled ? reconciled.links : command.links,
           values:{...base,...compared,...command.values},
           conflicts:fields.filter(f=>compared[f]!==undefined),
@@ -233,9 +239,9 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
     // was open. Do not send a stale name alongside a newly entered one.
     if (d.links) {
       const latest = latestRelations()
-      const stale = removeUnavailable(id,d.links,relations,latest)
+      const stale = removeUnavailable(id,d.links,relations,latest,undefined,m.locale)
       const links = stale ? stale.links : d.links
-      const linkError = linkWarning(stale?.removed ?? [],links,latest)
+      const linkError = linkWarning(stale?.removed ?? [],links,latest,m.locale)
       if (linkError) {
         const next = {...d,links,linkError}
         update(id,{...next,dirty:modified(next)})
@@ -259,7 +265,7 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
     if (!changes.length && !d.links) {
       if (d.command) {
         const field = d.rejected?.field ?? d.fields[0] ?? 'title'
-        update(id,{...d,focus:{field},errors:{[field]:'没有新的改动。要结束原提交，请选择「放弃修改」并确认。'}})
+        update(id,{...d,focus:{field},errors:{[field]:m.noChanges}})
         return false
       }
       update(id)
@@ -271,12 +277,12 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
       cmd.versions[f] = base.versions[f]
       if (d.choices[f]==='saved' || base[f]===values[f]) continue
       cmd.values[f] = values[f]
-      const message = validate(f,values[f])
+      const message = validate(f,values[f],m.locale)
       if (message) errors[f]=message
     }
     if (new TextEncoder().encode(JSON.stringify(cmd)).length>64*1024) {
       const largest = changes.reduce<Field>((a,b)=>values[a].length>values[b].length ? a : b,'title')
-      errors[largest]='提交内容过长，请缩短后重试'
+      errors[largest]=m.tooLong
     }
     const first = fields.find(f=>errors[f])
     if (first) {
@@ -293,11 +299,11 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
     const editable = {...submitted,values:{...base,...cmd.values},conflicts:[],choices:{},seen:{}}
     function stale(links:Links,verified:boolean) {
       const latest = latestRelations()
-      const reconciled = verified ? removeUnavailable(id,links,relations,latest,submitted.reconciled) : submitted.reconciled
+      const reconciled = verified ? removeUnavailable(id,links,relations,latest,submitted.reconciled,m.locale) : submitted.reconciled
       const remaining = reconciled ? reconciled.links : links
       const empty = !remaining && !changes.length
-      const linkError = linkWarning(reconciled?.removed ?? [],remaining,latest) ??
-        {message:'集合、标签或收集箱已变化，请重新核对选择'}
+      const linkError = linkWarning(reconciled?.removed ?? [],remaining,latest,m.locale) ??
+        {message:m.linksChanged}
       update(id,{...editable,status:empty?'editing':'invalid',linkError,links:remaining,
         reconciled,command:empty ? undefined : cmd,checking:undefined},true)
       return false
@@ -342,7 +348,7 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
       }
       if (result.op!==cmd.op || result.command?.op!==cmd.op || !matches(cmd,result.command)) throw Error()
       if (response.status===409 && result.state==='ambiguous-address' && cmd.values.url)
-        return reject('url','多个旧资源使用相同网址，未合并。请核对后修改网址。')
+        return reject('url',m.ambiguous)
       const receipt:Item = result.item
       if (response.status===409 && result.state==='duplicate' && cmd.values.url &&
           receipt.id && receipt.id!==id && receipt.title && sameAddress(cmd.values.url,receipt.url)) {
@@ -359,7 +365,7 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
               if (deleted && target.versions.url===cmd.versions.url && deleted.created===receipt.created &&
                   deleted.url===receipt.url && deleted.versions.url===receipt.versions.url && Number.isInteger(receipt.version) &&
                   receipt.version>=receipt.versions.url && deleted.version>=receipt.version)
-                return reject('url','已被回收站中的「'+deleted.title+'」占用',deleted.id,true)
+                return reject('url',m.fmt(m.deletedOwner,{name:deleted.title}),deleted.id,true)
             }
           } catch { /* Keep the original unknown-result protection. */ }
         }
@@ -367,10 +373,10 @@ export function useEditing({request,reload,scope,items,relations,latestRelations
             !owner || owner.created!==receipt.created || owner.url!==receipt.url ||
             owner.versions.url!==receipt.versions.url || !Number.isInteger(receipt.version) ||
             receipt.version<receipt.versions.url || owner.version<receipt.version) throw Error()
-        return reject('url','已被「'+owner.title+'」使用',owner.id)
+        return reject('url',m.fmt(m.owner,{name:owner.title}),owner.id)
       }
       if (response.status===400 && result.state==='invalid' && changes.includes(result.field)) {
-        return reject(result.field,'内容无效，请修正')
+        return reject(result.field,m.invalidContent)
       }
       if (receipt.id!==id || receipt.created!==base.created) throw Error()
       if (cmd.links && response.status===409 && result.state==='stale') {

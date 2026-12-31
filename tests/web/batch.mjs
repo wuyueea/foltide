@@ -16,36 +16,33 @@ const screenshot = async (page,name)=>{
 
 async function sample(t,fixtures={甲:['A'],乙:['A','B'],丙:['A','C']},setup) {
   const id = crypto.randomUUID()
-  const seed = await startHost(id,true)
-  let token = seed.ticket
+  const host = await startHost(id,true)
+  t.after(()=>host.stop())
+  let token = host.ticket
   async function post(path,body) {
-    const response = await fetch(seed.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
-      headers:{Origin:seed.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
+    const response = await fetch(host.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
+      headers:{Origin:host.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
     assert.equal(response.status,200,path)
     return response.json()
   }
   const groups = {},resources = {}
-  try {
-    token = (await post('session',{})).token
-    for (const name of new Set(Object.values(fixtures).flat())) {
-      const result = await post('organize',{op:crypto.randomUUID(),kind:'create',name,icon:'Folder',color:'blue'})
-      groups[name] = result.collection.id
+  token = (await post('session',{})).token
+  for (const name of new Set(Object.values(fixtures).flat())) {
+    const result = await post('organize',{op:crypto.randomUUID(),kind:'create',name,icon:'Folder',color:'blue'})
+    groups[name] = result.collection.id
+  }
+  for (const [title,memberships] of Object.entries(fixtures).reverse()) {
+    const {item} = await post('save',{op:crypto.randomUUID(),url:'https://docs.example/page#'+encodeURIComponent(title)})
+    resources[title] = item.id
+    await post('edit',{op:crypto.randomUUID(),id:item.id,versions:{title:1},values:{title}})
+    for (const name of memberships) {
+      const intent = {kind:'add',collectionId:groups[name],resourceIds:[item.id]}
+      const {preview} = await post('preview-organize',intent)
+      await post('organize',{...intent,preview,op:crypto.randomUUID()})
     }
-    for (const [title,memberships] of Object.entries(fixtures).reverse()) {
-      const {item} = await post('save',{op:crypto.randomUUID(),url:'https://docs.example/page#'+encodeURIComponent(title)})
-      resources[title] = item.id
-      await post('edit',{op:crypto.randomUUID(),id:item.id,versions:{title:1},values:{title}})
-      for (const name of memberships) {
-        const intent = {kind:'add',collectionId:groups[name],resourceIds:[item.id]}
-        const {preview} = await post('preview-organize',intent)
-        await post('organize',{...intent,preview,op:crypto.randomUUID()})
-      }
-    }
-    await setup?.(post,resources)
-  } finally { await seed.stop() }
-  const host = await startHost(id)
-  t.after(()=>host.stop())
-  const browser = await openLibrary(host,true)
+  }
+  await setup?.(post,resources)
+  const browser = await openLibrary(host,true,undefined,{token})
   t.after(()=>browser.close())
   const {page} = browser
   page.setDefaultTimeout(10000)

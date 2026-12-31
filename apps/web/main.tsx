@@ -1,3 +1,6 @@
+import {LocaleProvider, resolveLocale, syncDocumentLanguage, type Locale} from '../../packages/ui/i18n'
+import {hostError} from './hostMessages'
+import {messages, useMessages} from './messages'
 import { DndContext } from '@dnd-kit/core'
 import { Modal } from '../../packages/ui/Modal'
 import { activeModal, modalSelector } from '../../packages/ui/modalState'
@@ -10,12 +13,12 @@ import { Chips, FilterEmpty, Filters, toggleTag, type Query } from './Filters'
 import { Organizer, useResourceDrag } from './Organize'
 import './organize.css'
 import { newTagStep, appendCaptureRelation, readGroups, useRelations, useObjectSave, validCollection, type Snapshot, type Tag, type Operation, type Confirmation, type ReadResult } from './organization'
-import { address, displayRow, sameAddress } from './address'
+import { address, displayRow, sameAddress } from '../../packages/ui/address'
 import { useLibraryMotion, usePageMotion, usePinMotion } from './libraryMotion'
 import { prepare, search, scoped, inRange, retained, newestFirst } from './search'
 import { useReading, type Reading } from './reading'
 import { readStamp, useLibraryChanges, type PassiveRead } from './libraryChanges'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Sun, Moon, LoaderCircle, CheckCheck, ExternalLink, Ellipsis, FolderMinus, Pin, PinOff, Inbox, List, TextAlignStart, FolderPlus, PanelRight, Pencil, Plus, Bookmark, X, Trash2, Copy as CopyIcon, Undo2 } from 'lucide-react'
 import { usePageTheme, useSystemMode, Wordmark } from '../../packages/design/theme'
@@ -76,18 +79,23 @@ function verifyItem(item:Item,prior?:Item) {
   }
 }
 
+function subscribeLanguage(change:()=>void) {
+  window.addEventListener('languagechange',change)
+  return ()=>window.removeEventListener('languagechange',change)
+}
+const browserLocale=()=>resolveLocale()
+syncDocumentLanguage(browserLocale())
 let session = ''
 let scope = ''
 let generation = ''
 let replaced = false
 function libraryReplaced():never {
   replaced=true
-  root.render(<p className="entry-message" role="alert">资源库已替换，请重新进入。
-    <button className="plain" onClick={()=>location.reload()}>重新进入</button></p>)
-  throw Error('资源库已替换，请重新进入。')
+  showEntry('replaced')
+  throw Error(messages(browserLocale()).replaced)
 }
 async function request(path:string, body:object = {}, timeout=10000) {
-  if (replaced) throw Error('资源库已替换，请重新进入。')
+  if (replaced) throw Error(messages(browserLocale()).replaced)
   const response = await fetch('/api/'+path,{
     method:'POST', credentials:'omit', redirect:'error', signal:AbortSignal.timeout(timeout),
     headers:{'Content-Type':'application/json',Authorization:'Bearer '+session,
@@ -103,19 +111,19 @@ async function request(path:string, body:object = {}, timeout=10000) {
 
 type LaunchView = 'library'|'home'|'settings'|'resume'
 type LaunchTarget = {bin:boolean,item?:string,extensionSettings?:boolean}
-const authorizeBrowser = '请从系统托盘打开 Foltide 以授权此浏览器'
+let desktopEntry=location.hash.startsWith('#launch=')
 const showPort = location.hash.startsWith('#launch=') && new URLSearchParams(location.hash.slice(1)).get('section')==='desktop'
-let reenter = location.hash.startsWith('#launch=') ? authorizeBrowser : '请退出开发宿主并重新进入资源库'
-async function dataRequest<T>(path:string,body:object={}):Promise<T> {
+async function sendData<T>(locale:Locale,path:string,body:object={}):Promise<T> {
+  const m=messages(locale)
   const response = await request(path,body,120000).catch(()=>undefined)
-  if (!response) throw Error('连接中断，结果尚未核实。请刷新页面核对后再操作。')
+  if (!response) throw Error(m.interrupted)
   const value = await response.json().catch(()=>undefined)
   if (!response.ok || !value) {
-    const message=response.status===401 || response.status===403 ? reenter :
-      response.status===409 ? '数据已变化，请重新预览。' :
-      response.status===413 ? '请求过大，文件上传含编码后最多 16 MiB。' :
-      value?.error ?? '操作结果无法核实，请重新读取。'
-    throw Object.assign(Error(message),{status:response.status,state:value?.state})
+    const fallback=typeof value?.error==='string' && value.error.trim() && value.error.trim()!==value.errorCode
+      ? value.error : response.status===409 ? m.dataChanged : response.status===413 ? m.largeRequest : m.unknownResult
+    const message=response.status===401 || response.status===403 ? (desktopEntry?m.authorize:m.restart) :
+      hostError(locale,value?.errorCode,fallback)
+    throw Object.assign(Error(message),{status:response.status,state:value?.state,hostError:!!value?.error || !!value?.errorCode})
   }
   return value
 }
@@ -138,11 +146,12 @@ async function editCaptured(item:Item,values:CaptureValues,op:string,checkOnly:b
   return 'saved'
 }
 
-type Unfinished = {id:string,steps:Supplement[],message:string,keepText:boolean}
+type LocalText=(locale:Locale)=>string
+type Unfinished = {id:string,steps:Supplement[],message:LocalText,keepText:boolean,newResource:boolean}
 
 // A supplemental write has its own receipt. Never retry the URL or a sibling
 // that already succeeded. A lost acknowledgement permits only a receipt read.
-function relationStep(label:string,record:StepRecord,sending:()=>void,run:(send:typeof request)=>Promise<SupplementResult>):Supplement {
+function relationStep(label:LocalText,record:StepRecord,sending:()=>void,run:(send:typeof request)=>Promise<SupplementResult>):Supplement {
   async function track(path:string,body:object={}) {
     if (path==='organize') {
       record.sent={...body}
@@ -177,18 +186,37 @@ function missing(known:Map<string,unknown>,active:{id:string}[],deleted:{id:stri
 type ResultState = {filters:Query,range?:string,query:string,viewed?:string,open:boolean,reading:Reading,focusRow?:string}
 type Destination = {kind:'action',run:()=>void} | {kind:'pending',target:Draft,origin:ResultState} | {kind:'back',origin:ResultState}
   | {kind:'view',id:string} | {kind:'view-deleted',id:string}
-function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?:Preferences,readFailed?:boolean,launch?:LaunchView,target?:LaunchTarget}) {
-  const [preferences,setPreferences] = useState(initial ?? defaults)
+type LaunchProps={initial?:Preferences,readFailed?:boolean,launch?:LaunchView,target?:LaunchTarget}
+function Library(props:LaunchProps) {
+  const [preferences,setPreferences]=useState(props.initial ?? defaults)
+  const systemLocale=useSyncExternalStore(subscribeLanguage,browserLocale)
+  return <LocaleProvider locale={resolveLocale(preferences.language,[systemLocale])}>
+    <Workspace {...props} preferences={preferences} setPreferences={setPreferences}/>
+  </LocaleProvider>
+}
+
+function Workspace({initial,readFailed=false,launch,target:launchTarget,preferences,setPreferences}:
+    LaunchProps & {preferences:Preferences,setPreferences:(value:Preferences)=>void}) {
+  const m=useMessages()
+  const {locale}=m
+  const reenter=desktopEntry?m.authorize:m.restart
+  const dataRequest=useCallback(<T,>(path:string,body?:object)=>sendData<T>(locale,path,body),[locale])
   const [density,setDensity] = useState(preferences.density)
   const [preferenceError,setPreferenceError] = useState<'read'|'save'|undefined>(readFailed ? 'read' : undefined)
   const [savingPreferences,setSavingPreferences] = useState(false)
   const writes = useRef(Promise.resolve())
+  const languageWrite=useRef<Preferences['language']>(undefined)
   const desktopWrites = useRef<Partial<DesktopPreferences>>({})
   function changePreferences(patch:Partial<Preferences>) {
     const next = {...preferences,...patch}
     // Another page or the quick window may have changed the desktop options.
     // Only send local edits, including ones still waiting for a successful save.
     const body = {...next}
+    // The host owns the defaults version. Preserve language changes made by other clients.
+    delete body.defaultsVersion
+    if ('language' in patch) languageWrite.current=patch.language
+    if (languageWrite.current===undefined) delete body.language
+    else body.language=languageWrite.current
     for (const key of Object.keys(desktopDefaults) as (keyof DesktopPreferences)[]) {
       delete body[key]
       if (key in patch) Object.assign(desktopWrites.current,{[key]:patch[key]})
@@ -205,9 +233,11 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         if (!response.ok) throw Error()
         const saved:Preferences = await response.json()
         if (!validPreferences(saved) || (Object.keys(body) as (keyof Preferences)[]).some(key=>
-          key==='servicePort' ? (saved.servicePort ?? null)!==body.servicePort : saved[key]!==body[key])) throw Error()
+          key==='servicePort' || key==='language' || key==='siteIconProxy'
+            ? (saved[key] ?? null)!==body[key] : saved[key]!==body[key])) throw Error()
         if (writes.current===write) {
           desktopWrites.current = {}
+          languageWrite.current=undefined
           setPreferences(saved)
         }
       } catch {
@@ -254,16 +284,20 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     return {...filters,group,tags:tags?.length ? tags : undefined}
   },[filters,groupIndex,tagIndex])
   const filtered = Object.values(effectiveFilters).some(Boolean)
-  const rangeName = rangeLabel(range,groupIndex,relations.tags)
+  const rangeName = rangeLabel(range,groupIndex,relations.tags,locale)
   const collection = range ? groupIndex[range]?.id : undefined
   const [unavailable,setUnavailable] = useState<string[]>([])
   const sequence = useRef(0)
   const latestRead = useRef(0)
   const [reading,setReading] = useState(false)
-  const [error,setError] = useState('')
+  const [error,setError] = useState<''|'access'|'load'>('')
   const standalone = !!items && !error && (range==='home' || range==='settings')
-  const [notice,setNotice] = useState('')
-  const [issue,setIssue] = useState('')
+  const [noticeText,setNoticeText]=useState<LocalText>()
+  const notice=noticeText?.(locale) ?? ''
+  function setNotice(value?:LocalText) { setNoticeText(()=>value) }
+  type CaptureIssue=''|'invalidUrl'|'longUrl'|'longInfo'|'correctRetry'|'multiple'|'busy'|'retryUrl'|
+    {expired:true,pending:boolean}|{details:LocalText}
+  const [issue,setIssue]=useState<CaptureIssue>('')
   const [busy,setBusy] = useState(false)
   const [pending,setPending] = useState<{op:string,url:string}>()
   const [failed,setFailed] = useState<{op:string,url:string}>()
@@ -278,7 +312,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
   const deleteBusy = deletion.busy
   const merge = useTagMerge(request,readBack,session ? scope : '',()=>setManagingTags({}),plan=>{
     const keeper = plan.tags.find(tag=>tag.id===plan.keepId)!
-    results.notify('已合并为 #'+keeper.name+' · '+plan.resourceCount+' 项资源')
+    results.notify(lang=>messages(lang).fmt(messages(lang).mergedInto,{name:keeper.name,resources:messages(lang).resources(plan.resourceCount)}))
   })
   const restoreBusy = !!restoreIntent || deletion.locked || merge.locked || !!purgeTarget
   const restoreOrigin = useRef<HTMLElement>(undefined)
@@ -305,12 +339,12 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
   const [candidate,setCandidate] = useState<string>()
   const input = useRef<HTMLInputElement>(null)
   const recycleItems = useMemo(()=>recycleType==='resources' ? recycle.resources.map(recycleItem) : [],[recycle,recycleType])
-  const index = useMemo(()=>prepare(items ?? [],relations,groupIndex),[items,relations,groupIndex])
-  const recycleIndex = useMemo(()=>prepare(recycleItems,readGroups({items:recycleItems,collections:[],memberships:[],inbox:[],pins:[],tags:[],resourceTags:[]}),{}).map(entry=>{
+  const index = useMemo(()=>prepare(items ?? [],relations,groupIndex,locale),[items,relations,groupIndex,locale])
+  const recycleIndex = useMemo(()=>prepare(recycleItems,readGroups({items:recycleItems,collections:[],memberships:[],inbox:[],pins:[],tags:[],resourceTags:[]}),{},locale).map(entry=>{
     const source=recycle.resources.find(item=>item.id===entry.row.id)
     const names=[...(source?.relations.collections ?? []),...(source?.relations.tags ?? [])].map(item=>item.name)
-    return {...entry,columns:[...entry.columns,...names.map(name=>({field:'relation',label:'删除前关系',value:name,decoded:name,raw:name.toLowerCase(),text:name.toLowerCase()}))]}
-  }),[recycleItems,recycle.resources])
+    return {...entry,columns:[...entry.columns,...names.map(name=>({field:'relation',label:m.deletedRelation,value:name,decoded:name,raw:name.toLowerCase(),text:name.toLowerCase()}))]}
+  }),[recycleItems,recycle.resources,locale])
   const pool = useMemo(()=>index.length>=100 ? index.map(entry=>entry.row) : undefined,[index])
   const rows = useMemo(()=>{
     if (range==='home' || range==='settings') return []
@@ -339,7 +373,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
   const selection = useSelection(rows,undefined,changedWork)
   const {batch,selected} = selection
   const binKind = recycleType==='resources'?'resource':recycleType==='collections'?'collection':'tag'
-  const binLabel = recycleType==='resources'?'资源':recycleType==='collections'?'集合':'标签'
+  const binLabel = recycleType==='resources'?m.resourcesLabel:recycleType==='collections'?m.collections:m.tags
   async function previewRestore(ids:string[],origin:HTMLElement | undefined,objectType:RestoreType='resource') {
     if (!ids.length || restoreBusy || previewOpening.current) return
     previewOpening.current = true
@@ -360,7 +394,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       setRestore({kind:'restore',objectType,targetIds:ids,targetVersions:entries.map(item=>item!.version),
         ...(new Set(originals).size===1 ? {originalId:originals[0]} : {originalIds:originals})})
     } catch {
-      setNotice('无法读取待恢复对象，请重新读取')
+      setNotice(lang=>messages(lang).restoreReadError)
     } finally {
       previewOpening.current = false
     }
@@ -412,7 +446,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       else if (!dialog) focusResults()
     })
   }
-  function applyDeletion(command:DeleteCommand,summary:string,fromRefresh:boolean) {
+  function applyDeletion(command:DeleteCommand,summary:DeleteUndo['target'],fromRefresh:boolean) {
     if (command.kind==='delete') {
       if (!fromRefresh) {
         closeDelete(command)
@@ -423,7 +457,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     }
     if (command.kind==='undo-delete') {
       expireDelete(command.originalId)
-      if (!fromRefresh) results.notify('已撤销')
+      if (!fromRefresh) results.notify(lang=>messages(lang).undone)
       return
     }
     const ids = new Set(command.targetIds)
@@ -434,7 +468,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     const originals = command.originalIds ?? [command.originalId]
     setDeleteUndos(previous=>previous.filter(entry=>!originals.includes(entry.command.op)))
     if (!fromRefresh && batch && command.targetIds.some(id=>batch.ids.has(id))) selection.exit()
-    if (!fromRefresh) results.notify('已恢复 '+ids.size+' 项')
+    if (!fromRefresh) results.notify(lang=>messages(lang).fmt(messages(lang).restored,{items:messages(lang).items(ids.size)}))
   }
   async function previewDelete(targets:{id:string,version?:number,name?:string,title?:string}[],origin?:HTMLElement,objectType:RestoreType='resource') {
     if (!targets.length || objectType==='resource' && range==='recycle-bin' || restoreBusy || previewOpening.current) return
@@ -446,7 +480,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       const response=await request('preview-delete',{op:'00000000-0000-0000-0000-000000000000',kind:'delete',objectType,
         targetIds:targets.map(item=>item.id),targetVersions:targets.map(item=>item.version ?? 1)})
       if (!response.ok) {
-        setNotice(response.status===409?'对象已变化，请重新选择并核对':'无法预览删除，请重新读取')
+        setNotice(lang=>response.status===409?messages(lang).targetChanged:messages(lang).previewDeleteError)
         return
       }
       const plan=await response.json()
@@ -454,7 +488,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           plan.kind!=='delete' || plan.objectType!==objectType ||
           plan.targetIds?.length!==targets.length || plan.targetVersions?.length!==targets.length ||
           !targets.every((target,i)=>plan.targetIds[i]===target.id && plan.targetVersions[i]===(target.version ?? 1))) {
-        setNotice('删除预览无效，请重新读取')
+        setNotice(lang=>messages(lang).invalidDelete)
         return
       }
       const versions = objectType==='tag' ? confirmedTags.current : confirmedCollections.current
@@ -462,21 +496,18 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           targets.some(item=>objectType==='resource' ?
             !accepted.current.groups.has(item.id) || confirmed.current.get(item.id)?.version!==item.version :
             versions.get(item.id)!==item.version)) {
-        setNotice('对象已变化，请重新选择并核对')
+        setNotice(lang=>messages(lang).targetChanged)
         return
       }
       const {targetIds,targetVersions,preview} = plan
-      let summary = targets.length===1 ? targets[0].title ?? '1 项资源' : targets.length+' 项资源'
-      if (objectType!=='resource') {
-        const label = objectType==='tag' ? '标签' : '集合'
-        const target = targets.length===1 ? targets[0].name : targets.length+' 个'+label
-        if (!Array.isArray(plan.changes)) throw Error()
-        const kept = new Set(plan.changes.map((link:{resourceId:string})=>link.resourceId)).size
-        summary = target+' · 相关联的 '+kept+' 项资源已保留'
+      if (objectType!=='resource' && !Array.isArray(plan.changes)) throw Error()
+      const summary={
+        name:targets.length===1 ? targets[0].title ?? targets[0].name : undefined,
+        kept:objectType==='resource' ? undefined : new Set(plan.changes.map((link:{resourceId:string})=>link.resourceId)).size,
       }
       deleteOrigin.current=trigger
       await deletion.submit({command:{op:crypto.randomUUID(),kind:'delete',objectType,targetIds,targetVersions,preview},summary})
-    } catch { setNotice('无法预览删除，请重新读取') }
+    } catch { setNotice(lang=>messages(lang).previewDeleteError) }
     finally { previewOpening.current = false }
   }
   async function undoDelete(entry:DeleteUndo) {
@@ -562,7 +593,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     if (!items.length || items.length!==ids.size) return []
     const checked = grouped ? checkedSet : undefined
     function action(kind:'pin'|'unpin'|'inbox'|'outbox',name:string,icon:React.ReactNode,count:number) {
-      return count ? [{label:name+(items.length>1 ? ' '+count+' 项' : ''),icon,group:'state',
+      return count ? [{label:name+(items.length>1 ? ' '+m.items(count) : ''),icon,group:'state',
         run:()=>execute({kind,items,relations},checked)}] : []
     }
     const fixed = items.filter(row=>row.pinned).length
@@ -570,27 +601,27 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     const item = items[0]
     return [
       ...!grouped ? [
-        {label:'打开网址',icon:<ExternalLink/>,group:'open',href:item.url},
-        {label:'编辑资源',icon:<Pencil/>,group:'open',run:()=>editRow(item)},
+        {label:m.openUrl,icon:<ExternalLink/>,group:'open',href:item.url},
+        {label:m.editResource,edit:true,icon:<Pencil/>,group:'open',run:()=>editRow(item)},
       ] : [],
       ...grouped && !organization.locked ? [
-        ...action('pin','固定',<Pin/>,items.length-fixed),
-        ...action('unpin','取消固定',<PinOff/>,fixed),
-        ...action('inbox','放入收集箱',<Inbox/>,items.length-queued),
-        ...action('outbox','移出收集箱',<Inbox/>,queued),
+        ...action('pin',m.pin,<Pin/>,items.length-fixed),
+        ...action('unpin',m.unpin,<PinOff/>,fixed),
+        ...action('inbox',m.toInbox,<Inbox/>,items.length-queued),
+        ...action('outbox',m.outbox,<Inbox/>,queued),
       ] : [],
       ...!organization.locked ? [
-        {label:'加入集合',icon:<FolderPlus/>,group:'organize',run:()=>organize(items),canMove:!!collection,
+        {label:m.join,icon:<FolderPlus/>,group:'organize',run:()=>organize(items),canMove:!!collection,
           join:(id?:string)=>{
             if (id) execute({kind:'add',items,group:groupIndex[id],versions:relations.versions},checked)
             else navigation.createTarget(id=>setCreated({id,checked,targets:items,addOnly:true,direct:true}))
           }},
-        {label:'添加标签',icon:<TagsIcon/>,group:'organize',run:()=>setTagging({targets:items,checked})},
-        ...collection ? [{label:'移出当前集合',icon:<FolderMinus/>,group:'organize',run:()=>
+        {label:m.addTags,icon:<TagsIcon/>,group:'organize',run:()=>setTagging({targets:items,checked})},
+        ...collection ? [{label:m.leaveCollection,icon:<FolderMinus/>,group:'organize',run:()=>
           execute({kind:'remove',items,group:groupIndex[collection],versions:relations.versions},checked)}] : [],
       ] : [],
-      ...grouped ? [{label:'退出选择',icon:<X/>,group:'exit',run:selection.exit}] : [],
-      ...!restoreBusy && !organization.locked ? [{label:'移至回收站',icon:<Trash2/>,group:'delete',danger:true,
+      ...grouped ? [{label:m.exitSelection,icon:<X/>,group:'exit',run:selection.exit}] : [],
+      ...!restoreBusy && !organization.locked ? [{label:m.toTrash,icon:<Trash2/>,group:'delete',danger:true,
         run:(origin?:HTMLElement)=>withDraftCheck(()=>void previewDelete(items,origin))}] : [],
     ]
   })
@@ -650,7 +681,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     }})
   const objects = useObjectSave(request,readBack,session ? scope : '')
   const themeButton = <button className="plain icon theme-toggle" onKeyDown={singleEnter}
-    aria-label={appearance.mode==='light'?'切换深色':'切换浅色'}
+    aria-label={appearance.mode==='light'?m.dark:m.light}
     onClick={()=>changePreferences({theme:appearance.mode==='light'?'dark':'light'})}>
     {appearance.mode==='light'?<Moon size={17}/>:<Sun size={17}/>}
   </button>
@@ -677,13 +708,14 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     },
     recycleCount:recycle.counts.total, change:switchRange, save:async (item,creating)=>{
       const id = await objects.save(item,creating)
-      results.notify((creating?'已创建':'已更新')+'「'+item.name+'」',creating?'可将资源拖到侧栏集合。':undefined)
+      results.notify(lang=>m.fmt(creating?messages(lang).created:messages(lang).updated,{name:item.name}),
+        creating?lang=>messages(lang).dragHint:undefined)
       return id
     },
     delete:restoreBusy ? undefined : item=>void previewDelete([item],undefined,'collection')})
   const revision = useRef(0)
-  const [feedback,setFeedback] = useState<{id:string,message:string,editingId?:string,showDetails?:boolean}>()
-  const [captured,setCaptured] = useState<{id:string,editingId?:string,showDetails?:boolean}>()
+  const [feedback,setFeedback] = useState<{id:string,message:LocalText,editingId?:string,showDetails?:boolean}>()
+  const [captured,setCaptured] = useState<{id:string,newResource:boolean,message:LocalText,editingId?:string,showDetails?:boolean}>()
   // Keep fast reads on the normal notification path. A slow read must not
   // hide the confirmed write, including on Home where there is no list.
   const [slowCapture,setSlowCapture] = useState(false)
@@ -693,13 +725,13 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     return ()=>{clearTimeout(timer);setSlowCapture(false)}
   },[captured,reading])
   const showReceipt = captured && reading && slowCapture
-  const refreshing = <>{showReceipt && <span>{notice}</span>} 正在刷新资源库…</>
+  const refreshing = <>{showReceipt && <span>{notice}</span>} {m.refreshing}</>
   function resetFeedback() {
     revision.current++
     reveal.current = null
     setFeedback(undefined)
     setCaptured(undefined)
-    setNotice('')
+    setNotice()
   }
   const editing = useEditing({items,scope,request,reload,relations,latestRelations:()=>accepted.current})
   const editor = {...editing,async submit(id:string) {
@@ -707,8 +739,8 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     const before = revision.current
     const success = await editing.submit(id)
     if (success && revision.current===before) {
-      setNotice('')
-      setFeedback({id,message:'已保存'})
+      setNotice()
+      setFeedback({id,message:lang=>messages(lang).saved})
     }
     return success
   }}
@@ -974,13 +1006,13 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     if (!captured || busy || reading || !items?.some(item=>item.id===captured.id)) return
     setCaptured(undefined)
     if (captured.showDetails || draft || !rows.some(row=>row.id===captured.id)) {
-      setFeedback({...captured,message:notice,editingId:draft?.id})
-      setNotice('')
+      setFeedback({...captured,editingId:draft?.id})
+      setNotice()
       return
     }
     if (detail && !list.current?.getClientRects().length) setOpen(false)
-    results.notify(notice.startsWith('网址已收藏 · 已保存')?'已收藏':notice,undefined,'saved')
-    setNotice('')
+    results.notify(captured.newResource?lang=>messages(lang).collected:captured.message,undefined,'saved')
+    setNotice()
     reveal.current = captured.id
   },[captured,busy,reading,error,items,draft?.id,feedback])
   useLayoutEffect(()=>{
@@ -1093,7 +1125,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       setViewed(to.id)
       setOpen(true)
       requestAnimationFrame(()=>{
-        const closeBtn = document.querySelector<HTMLElement>('aside button[aria-label="关闭详情"]')
+        const closeBtn = document.querySelector<HTMLElement>('aside button[data-close-detail]')
         if (closeBtn) closeBtn.focus()
         else list.current?.querySelector<HTMLElement>(`.resource[data-id="${CSS.escape(to.id)}"] .view`)?.focus()
       })
@@ -1158,7 +1190,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     }
   },[items])
   const returnButton = back && !selection.batch && <button className="plain return-results"
-    onKeyDown={singleEnter} onClick={()=>navigate({kind:'back',origin:back})}>返回原结果</button>
+    onKeyDown={singleEnter} onClick={()=>navigate({kind:'back',origin:back})}>{m.backResults}</button>
   useLayoutEffect(()=>{
     if (!detail) return
     const resize = () => {
@@ -1185,10 +1217,10 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     items.filter(item=>sameAddress(item.url,captureUrl.trim())) : [],[items,captureUrl])
   const duplicate = duplicates.length===1 ? duplicates[0] : undefined
   const changes = [
-    ...captureFields.filter(key=>captureForm.values[key]).map(key=>captureFieldLabels[key]),
-    ...(captureForm.collections.length ? ['集合'] : []),
-    ...(captureForm.tags.length || captureForm.newTags.length || captureForm.tagInput ? ['标签'] : []),
-    ...(captureForm.inbox ? ['收集箱'] : []),
+    ...captureFields.filter(key=>captureForm.values[key]).map(key=>captureFieldLabels(locale)[key]),
+    ...(captureForm.collections.length ? [m.collection] : []),
+    ...(captureForm.tags.length || captureForm.newTags.length || captureForm.tagInput ? [m.tag] : []),
+    ...(captureForm.inbox ? [m.inbox] : []),
   ]
   function leaveCapture(view=false) {
     if (busy || pending) return
@@ -1225,7 +1257,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     const {id,steps,keepText} = work
     const checking = restoring || steps.some(step=>step.status==='unknown')
     const remaining:Supplement[] = []
-    const completed:string[] = []
+    const completed:LocalText[] = []
     for (const step of steps) {
       if (step.status==='saved') {
         completed.push(step.label)
@@ -1239,7 +1271,11 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       if (status==='saved') completed.push(step.label)
       else remaining.push({...step,status})
     }
-    const message = work.message+(completed.length ? (keepText?' · 已追加':' · 已保存')+completed.join('、') : '')
+    const message:LocalText=lang=>{
+      const text=messages(lang)
+      return work.message(lang)+(completed.length ? (keepText?text.appended:text.supplemented)+
+        completed.map(label=>label(lang)).join(text.separator) : '')
+    }
     // Always re-read after secondary writes, even if the initial duplicate
     // check had to read a fresh list to verify the original receipt.
     if (remaining.length || keepText) {
@@ -1247,20 +1283,22 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       const uncertain = remaining.filter(step=>step.status==='unknown').map(step=>step.label)
       setUnfinished(remaining.length ? {...work,steps:remaining,message} : undefined)
       if (keepText && !remaining.length) setCaptureForm({...emptyCapture,values:submitted.current?.form.values ?? captureForm.values})
-      setIssue([message,keepText && '未覆盖已有正文，本次输入已保留',
-        rejected.length>0 && rejected.join('、')+'未写入',
-        uncertain.length>0 && uncertain.join('、')+'写入结果待确认'].filter(Boolean).join(' · '))
+      setIssue({details:lang=>{
+        const text=messages(lang)
+        const fields=(labels:LocalText[])=>labels.map(label=>label(lang)).join(text.separator)
+        return [message(lang),keepText && text.keepText,
+          rejected.length>0 && text.fmt(text.rejected,{fields:fields(rejected)}),
+          uncertain.length>0 && text.fmt(text.uncertain,{fields:fields(uncertain)})].filter(Boolean).join(' · ')
+      }})
       await load(undefined,true)
       return
     }
     setUnfinished(undefined)
-    setCaptured({id,editingId:draft?.id})
+    setCaptured({id,message,editingId:draft?.id,newResource:work.newResource})
     setNotice(message)
     closeCapture()
     await load(steps.length ? undefined : verified)
   }
-  const invalid = '请输入完整的 HTTP 或 HTTPS 网址，不含用户名和密码'
-  const tooLong = '网址过长，未保存。请缩短后重试'
   async function save(restored?:{url:string,op:string},notSaved=false) {
     if (busy) return
     if (unfinished) {
@@ -1271,17 +1309,17 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     }
     const value = restored?.url ?? field.current!.value
     const attempt = restored ?? pending ?? failed ?? {url:value.trim(),op:crypto.randomUUID()}
-    if (/[\uFEFF\p{Cc}]/u.test(value)) return setIssue(invalid)
-    if (!pending && new TextEncoder().encode(JSON.stringify(attempt)).length > 64 * 1024) return setIssue(tooLong)
-    if (!address(attempt.url)) return setIssue(invalid)
+    if (/[\uFEFF\p{Cc}]/u.test(value)) return setIssue('invalidUrl')
+    if (!pending && new TextEncoder().encode(JSON.stringify(attempt)).length > 64 * 1024) return setIssue('longUrl')
+    if (!address(attempt.url)) return setIssue('invalidUrl')
     const resume = restored || pending ? submitted.current : undefined
     const form = resume?.form ?? normalizeCaptureTags(captureForm,relations.tags)
     if (form!==captureForm) setCaptureForm(form)
-    const {values,errors} = captureValues(form)
+    const {values,errors} = captureValues(form,locale)
     const submittedFields = captureFields.filter(field=>values[field]!==undefined)
     if (new TextEncoder().encode(JSON.stringify({
       id:attempt.op,op:attempt.op,values,versions:Object.fromEntries(submittedFields.map(field=>[field,1])),
-    })).length > 64 * 1024) return setIssue('补充信息过长，请缩短后重试')
+    })).length > 64 * 1024) return setIssue('longInfo')
     setCaptureErrors(errors)
     if (Object.keys(errors).length) {
       setCaptureExpanded(true)
@@ -1300,7 +1338,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       const response = await request(checkOnly ? 'check-save' : 'save',attempt)
       if (restored && !progress.target && notSaved && response.status === 404) {
         setFailed(attempt)
-        return setIssue('未保存。请修正或重试')
+        return setIssue('correctRetry')
       }
       if (response.status===409 && !checkOnly) {
         const result = await response.json()
@@ -1310,16 +1348,16 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         setPending(undefined)
         setFailed(undefined)
         cacheCapture()
-        return setIssue('多条历史资源对应此网址，未写入。请保留输入并核对原记录。')
+        return setIssue('multiple')
       }
       if (checkOnly && !response.ok) throw Error()
       if (!pending && response.status === 413) {
         cacheCapture()
-        return setIssue(tooLong)
+        return setIssue('longUrl')
       }
       if (response.status === 401 || response.status === 403) {
         if (!pending) cacheCapture()
-        return setIssue((pending ? '收藏结果待核对，' : '')+'授权已失效。'+reenter)
+        return setIssue({expired:true,pending:!!pending})
       }
       if (response.status === 400) {
         if (pending) {
@@ -1332,12 +1370,12 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         }
         setFailed(undefined)
         cacheCapture()
-        return setIssue(invalid)
+        return setIssue('invalidUrl')
       }
       if (!pending && response.status === 503 && (await response.json()).state === 'not-saved') {
         cacheCapture(attempt,true)
         setFailed(attempt)
-        return setIssue('资源库忙，未保存。请稍后重试')
+        return setIssue('busy')
       }
       if (!response.ok) throw Error()
       const reply = await response.json()
@@ -1391,11 +1429,11 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       progress.target=id
       const persist = ()=>cacheCapture(attempt)
       if (submitted.current) persist()
-      const message = moved ? '已收藏，原资源网址已变更' : receipt.changed ? '网址已收藏' : '已收藏过，保留原资源'
+      const outcome=moved ? 'moved' : receipt.changed ? 'urlSaved' : 'alreadySaved'
       const steps:Supplement[] = []
       if (receipt.changed===1 && submittedFields.length) {
         steps.push(trackedStep(progress,'edit',persist,(record,sending)=>({
-          label:submittedFields.map(field=>captureFieldLabels[field]).join('、'),
+          label:lang=>submittedFields.map(field=>captureFieldLabels(lang)[field]).join(messages(lang).separator),
           run(checking) {
             record.op ??= crypto.randomUUID()
             if (!checking) sending()
@@ -1404,9 +1442,9 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         })))
       }
       const additions = [
-        ...form.collections.map(collectionId=>({kind:'add' as const,collectionId,label:'集合「'+(groupIndex[collectionId]?.name ?? '已选集合')+'」'})),
-        ...form.tags.map(tagId=>({kind:'tag' as const,tagId,label:'标签「'+(relations.tags.find(tag=>tag.id===tagId)?.name ?? '已选标签')+'」'})),
-        ...form.inbox ? [{kind:'inbox' as const,label:'收集箱'}] : [],
+        ...form.collections.map(collectionId=>({kind:'add' as const,collectionId,label:(lang:Locale)=>m.fmt(messages(lang).namedCollection,{name:groupIndex[collectionId]?.name ?? messages(lang).pickedGroup})})),
+        ...form.tags.map(tagId=>({kind:'tag' as const,tagId,label:(lang:Locale)=>m.fmt(messages(lang).namedTag,{name:relations.tags.find(tag=>tag.id===tagId)?.name ?? messages(lang).pickedTag})})),
+        ...form.inbox ? [{kind:'inbox' as const,label:(lang:Locale)=>messages(lang).inbox}] : [],
       ]
       for (const {label,...target} of additions) {
         const key = target.kind==='inbox' ? 'inbox' : target.kind==='tag' ? 'tag:'+target.tagId : 'add:'+target.collectionId
@@ -1420,11 +1458,11 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         steps.push(trackedStep(progress,'new:'+name,persist,(record,sending)=>
           newTagStep(request,id,name,record.tag,tag=>{record.tag=tag;sending()})))
       }
-      await finishCapture({id,steps,message:receipt.changed && !moved && !steps.length ? '已收藏' : message,
+      await finishCapture({id,steps,newResource:!!receipt.changed && !moved,message:lang=>messages(lang)[receipt.changed && !moved && !steps.length ? 'collected' : outcome],
         keepText:!receipt.changed && !!submittedFields.length},verified,checkOnly)
     } catch {
       setPending(attempt)
-      setIssue('收藏结果待核对，请使用原网址重试')
+      setIssue('retryUrl')
     }
     finally { setBusy(false) }
   }
@@ -1480,7 +1518,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         if (!response || !recycleResponse) return 'failed'
         if (read !== latestRead.current) return 'superseded'
         if (response.status === 401 || response.status === 403) {
-          if (!background) setError(reenter)
+          if (!background) setError('access')
           return 'failed'
         }
         validating = response.ok
@@ -1568,7 +1606,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       return available
     } catch {
       if (read !== latestRead.current) return 'superseded'
-      if (!background) setError('无法加载资源库')
+      if (!background) setError('load')
       return validating ? 'invalid' : 'failed'
     } finally {
       if (!passive && read === latestRead.current) setReading(false)
@@ -1606,7 +1644,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           (intent.targetIds.length!==selected.length || !intent.targetIds.every(id=>batch?.ids.has(id)))) return
     }
     const attempt=bindPurge(intent,recycle)
-    if (!attempt) {results.notify('回收对象已变化，请重新读取。');return}
+    if (!attempt) {results.notify(lang=>messages(lang).trashChanged);return}
     purgeOrigin.current=document.activeElement instanceof HTMLElement ? document.activeElement : undefined
     purgeLock.current=true
     setPurgeTarget(attempt)
@@ -1667,7 +1705,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     const refreshed = await reload()
     if (!refreshed) return false
     closePurge(rows.findIndex(row=>removed[binKind].has(row.id)))
-    results.notify('已永久删除 '+result.total+' 项')
+    results.notify(lang=>m.fmt(messages(lang).purged,{items:messages(lang).items(result.total)}))
     return true
   }
   const tagNames = useMemo(()=>new Map(relations.tags.map(tag=>[tag.id,tag.name])),[relations.tags])
@@ -1733,40 +1771,40 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         view={id=>navigate({kind:'view',id})}/>
       <div className="header-actions">
         {!navigation.narrow && <>{navigation.manage}{themeButton}
-        <button className="plain icon manage-tags" onKeyDown={singleEnter} aria-label="管理标签" title="管理标签"
+        <button className="plain icon manage-tags" onKeyDown={singleEnter} aria-label={m.manageTags} title={m.manageTags}
           disabled={!items || !!error || !!batch} onClick={()=>setManagingTags({})}><TagsIcon size={18}/></button>
         </>}
         <Pending drafts={editor.pending} rows={items ?? []} batch={!!selection.batch} reload={()=>reload()} locate={(target,focusRow)=>
           navigate({kind:'pending',target,origin:{filters,range,query,viewed,open,focusRow,reading:readingPosition.snapshot()}})}/>
         <button className="capture" onClick={capture} onKeyDown={singleEnter}
-        disabled={!canCapture}><Plus size={18}/>收藏</button></div>
+        disabled={!canCapture}><Plus size={18}/>{m.collect}</button></div>
     </header>}
     {!standalone && navigation.quick && <div inert={modalDetail || !!purgeTarget}>{navigation.quick}</div>}
     {standalone && showReceipt && <div role="status" className="search-feedback">{refreshing}</div>}
     {preferenceError && <div role="alert" className="search-feedback">
-      {preferenceError==='read' ? '偏好读取失败，本次使用默认设置' : <>
-        偏好保存失败，当前更改已在本页生效
-        <button className="plain" onKeyDown={singleEnter} onClick={()=>changePreferences({})}>重试保存偏好</button>
+      {preferenceError==='read' ? m.prefsRead : <>
+        {m.prefsSave}
+        <button className="plain" onKeyDown={singleEnter} onClick={()=>changePreferences({})}>{m.retryPrefs}</button>
       </>}
     </div>}
     {editor.missing>0 && <div className="search-feedback">
-      <span role="status">{editor.missing} 项提交暂未匹配，原提交已保留</span>
-      <button className="plain" onClick={()=>void reload()}>重新读取</button>
+      <span role="status">{m.fmt(m.unmatched,{count:editor.missing})}</span>
+      <button className="plain" onClick={()=>void reload()}>{m.reread}</button>
     </div>}
     {feedback && target && (outside || feedback.editingId || feedback.showDetails) && !selection.batch && <div className="search-feedback">
-      <span role="status">{feedback.message}</span>
-      {outside ? <span className="subtle">不在当前结果中</span> :
-        target.id===draft?.id ? <span className="subtle">正在编辑此项</span> :
+      <span role="status">{feedback.message(locale)}</span>
+      {outside ? <span className="subtle">{m.outside}</span> :
+        target.id===draft?.id ? <span className="subtle">{m.editing}</span> :
         feedback.editingId && <span className="subtle truncate capture-target" title={target.url}><bdi dir="ltr">{target.url}</bdi></span>}
       {target.id!==draft?.id && <button className="plain" onKeyDown={singleEnter}
-        onClick={()=>navigate({kind:'view',id:target.id})}>查看该项</button>}
+        onClick={()=>navigate({kind:'view',id:target.id})}>{m.viewItem}</button>}
     </div>}
-    {deletion.warning && !restoreIntent && <p role="alert" className="edit-error cache-warning">删除/恢复请求仅在本页保留，刷新可能丢失</p>}
+    {deletion.warning && !restoreIntent && <p role="alert" className="edit-error cache-warning">{m.deleteCache}</p>}
     {deletion.status && <div className="search-feedback" role="status">{deletion.status}</div>}
     {deletion.recovery && deletion.showRecovery && !restoreIntent && <div className="search-feedback deletion-recovery">
-      <span role="status">{deletion.recovery.phase==='checking' ? '正在核对' :
-        deletion.recovery.phase==='readback' ? '已收到回执，列表核验失败' :
-        deletion.recovery.phase==='miss' ? '未查到回执' : deletionLabel(deletion.recovery.command.kind)+'结果待核对'}
+      <span role="status">{deletion.recovery.phase==='checking' ? m.checking :
+        deletion.recovery.phase==='readback' ? m.readback :
+        deletion.recovery.phase==='miss' ? m.missingReceipt : m.fmt(m.verify,{action:deletionLabel(deletion.recovery.command.kind,locale)})}
         {' · '+deletion.recovery.summary}</span>
       {deletion.recovery.phase==='miss' ? <>
         <button className="plain" onKeyDown={singleEnter} onClick={async ()=>{
@@ -1775,29 +1813,29 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           if ((result==='expired' || result==='conflict') && command?.kind==='undo-delete') {
             expireDelete(command.originalId)
           }
-        }}>按原操作号重试</button>
-        {deletion.recovery.fromRefresh && <button className="plain" onKeyDown={singleEnter} onClick={deletion.abandon}>放弃</button>}
+        }}>{m.retryId}</button>
+        {deletion.recovery.fromRefresh && <button className="plain" onKeyDown={singleEnter} onClick={deletion.abandon}>{m.abandon}</button>}
       </> : deletion.recovery.phase==='unknown' ?
-        <button className="plain" onKeyDown={singleEnter} onClick={()=>void deletion.resume('check')}>重新核对</button> :
+        <button className="plain" onKeyDown={singleEnter} onClick={()=>void deletion.resume('check')}>{m.checkAgain}</button> :
         deletion.recovery.phase==='readback' &&
-          <button className="plain" onKeyDown={singleEnter} onClick={()=>void deletion.resume('read')}>重新读取</button>}
+          <button className="plain" onKeyDown={singleEnter} onClick={()=>void deletion.resume('read')}>{m.reread}</button>}
     </div>}
     {deletedTarget && <div className="search-feedback" role="status">
-      <span>该资源已在回收站，原地址仍被占用</span>
+      <span>{m.trashConflict}</span>
       <button className="plain" disabled={restoreBusy} onKeyDown={singleEnter}
-        onClick={event=>void previewRestore([deletedTarget],event.currentTarget)}>恢复…</button>
+        onClick={event=>void previewRestore([deletedTarget],event.currentTarget)}>{m.restoreMore}</button>
       <button className="plain" onKeyDown={singleEnter} onClick={()=>{
         navigate({kind:'view-deleted',id:deletedTarget})
-      }}>查看回收站对象</button>
+      }}>{m.viewDeleted}</button>
     </div>}
     {objects.recovery && <div className="search-feedback" role="status">
       <span className="truncate">{objects.recovery.message}</span>
       <button className="plain" onClick={objects.resolve} onKeyDown={singleEnter}
-        disabled={!objects.recovery.retry && objects.recovery.message.startsWith('正在核对')}>{objects.recovery.retry ?? '知道了'}</button>
+        disabled={!objects.recovery.retry && objects.recovery.checking}>{objects.recovery.retry ?? m.gotIt}</button>
     </div>}
-    {objects.warning && <p role="alert" className="edit-error cache-warning">对象请求仅在本页保留，刷新可能丢失</p>}
-    {organization.cacheFailure && <p role="alert" className="edit-error cache-warning">整理请求仅在本页保留，刷新可能丢失</p>}
-    {editor.cacheFailure && <p role="alert" className="edit-error cache-warning">提交记录仅在本页保留，刷新可能丢失</p>}
+    {objects.warning && <p role="alert" className="edit-error cache-warning">{m.objectCache}</p>}
+    {organization.cacheFailure && <p role="alert" className="edit-error cache-warning">{m.orgCache}</p>}
+    {editor.cacheFailure && <p role="alert" className="edit-error cache-warning">{m.editCache}</p>}
     <DndContext {...drag.context}>
     <div {...drag.capture} inert={!!purgeTarget} className={standalone ? 'standalone' : 'workspace'} data-dragging={drag.dragging} data-open={!!detail || !!recycleObject || !!(batch && range!=='recycle-bin' && open && current)} data-batch={!!selection.batch} onKeyDown={event=>{
       if (event.key==='Delete') return purgeKey(event)
@@ -1824,7 +1862,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
         showPort={showPort && launch==='settings' && !settingsOrigin} saveFailed={preferenceError==='save'}
         data={{post:dataRequest,blocked:dataBlocked,
           refresh:async()=>!!await reload()}}
-        counts={{活跃资源:items.length+unavailable.length,集合:groups.length,标签:relations.tags.length,回收站:recycle.counts.total}}
+        counts={{resources:items.length+unavailable.length,collections:groups.length,tags:relations.tags.length,recycleBin:recycle.counts.total}}
         go={target=>{
           if (settingsOrigin && (settingsOrigin.range==='home')===(target==='home')) returnFromSettings()
           else switchRange(target==='home'?'home':undefined)
@@ -1860,56 +1898,56 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       }}>
         <div className={'tools flex items-center '+(batch ? 'batch' : 'browse-tools')}>
           {batch ? <>
-            <input className="results-checkbox" type="checkbox" aria-label="全选当前结果"
+            <input className="results-checkbox" type="checkbox" aria-label={m.selectAll}
               checked={!!rows.length && selected.length===rows.length} disabled={!rows.length || restoreBusy}
               ref={box=>{if (box) box.indeterminate=!!selected.length && selected.length<rows.length}}
               onChange={event=>event.currentTarget.checked?selection.all():selection.exit()}/>
-            <h1 role="status">{selected.length ? '已选 '+selected.length+' 项' : range==='recycle-bin'?'选择'+binLabel:'选择资源'}</h1>
-            {!selected.length && <span className="selection-hint subtle">点击行勾选</span>}
-            {range!=='recycle-bin' && <button className="plain batch-action batch-primary ml-auto" aria-label="加入集合" title="加入集合"
+            <h1 role="status">{selected.length ? m.selectedItems(selected.length) : range==='recycle-bin'?m.fmt(m.selectType,{type:binLabel.toLowerCase()}):m.selectResources}</h1>
+            {!selected.length && <span className="selection-hint subtle">{m.selectHint}</span>}
+            {range!=='recycle-bin' && <button className="plain batch-action batch-primary ml-auto" aria-label={m.join} title={m.join}
               disabled={!selected.length || organization.locked} onKeyDown={singleEnter}
-              onClick={e=>actions.setMenu({item:selected[0],origin:e.currentTarget,joinOnly:true})}><FolderPlus size={17}/><span>加入集合</span></button>}
-            {range!=='recycle-bin' && <button className="plain batch-action" aria-label="添加标签" title="添加标签"
+              onClick={e=>actions.setMenu({item:selected[0],origin:e.currentTarget,joinOnly:true})}><FolderPlus size={17}/><span>{m.join}</span></button>}
+            {range!=='recycle-bin' && <button className="plain batch-action" aria-label={m.addTags} title={m.addTags}
               disabled={!selected.length || selected.length!==batch.ids.size || organization.locked} onKeyDown={singleEnter}
-              onClick={()=>setTagging({targets:rows.filter(row=>batch.ids.has(row.id)),checked:checkedSet})}><TagsIcon size={16}/><span>添加标签</span></button>}
-            {range!=='recycle-bin' && <button className="plain batch-action" aria-label="批量更多操作" title="批量更多操作"
+              onClick={()=>setTagging({targets:rows.filter(row=>batch.ids.has(row.id)),checked:checkedSet})}><TagsIcon size={16}/><span>{m.addTags}</span></button>}
+            {range!=='recycle-bin' && <button className="plain batch-action" data-batch-more aria-label={m.batchActions} title={m.batchActions}
               disabled={!selected.length} onKeyDown={singleEnter} aria-haspopup="menu"
               onClick={e=>actions.setMenu({item:selected[0],origin:e.currentTarget})}><Ellipsis size={17}/></button>}
             {range==='recycle-bin' && <>
               <span className="ml-auto"/>
-              {recycleType==='resources' && <button className="plain batch-action" aria-label="复制地址"
+              {recycleType==='resources' && <button className="plain batch-action" aria-label={m.copy}
                 disabled={!selected.length} onKeyDown={singleEnter} onClick={e=>void actions.copy(selected,e.currentTarget)}>
-                <CopyIcon size={17}/><span>复制地址</span></button>}
-              {(recycleType==='resources' || selected.length===1) && <button className="plain batch-action" aria-label={'恢复所选'+binLabel}
+                <CopyIcon size={17}/><span>{m.copy}</span></button>}
+              {(recycleType==='resources' || selected.length===1) && <button className="plain batch-action" aria-label={m.fmt(m.restoreSelection,{type:binLabel.toLowerCase()})}
                 disabled={!selected.length || selected.length!==batch.ids.size || restoreBusy} onKeyDown={singleEnter}
                 onClick={event=>void previewRestore(selected.map(item=>item.id),event.currentTarget,binKind)}>
-                <Undo2 size={17}/><span>恢复</span></button>}
-              <button className="plain batch-action danger-text" aria-label={'永久删除所选'+binLabel}
+                <Undo2 size={17}/><span>{m.restore}</span></button>}
+              <button className="plain batch-action danger-text" aria-label={m.fmt(m.purgeSelection,{type:binLabel.toLowerCase()})}
                 disabled={!selected.length || dataBlocked || selected.length!==batch.ids.size}
                 onKeyDown={singleEnter} onClick={()=>startPurge({objectType:binKind,targetIds:selected.map(item=>item.id)})}>
-                <Trash2 size={17}/><span>永久删除</span></button>
+                <Trash2 size={17}/><span>{m.purge}</span></button>
             </>}
             <button key="exit-selection" className="plain exit-selection" onKeyDown={singleEnter} onClick={selection.exit}
-              aria-label={'退出选择 ('+selected.length+')'}><X size={16}/>退出选择</button>
+              aria-label={m.exitSelection+' ('+selected.length+')'}><X size={16}/>{m.exitSelection}</button>
           </> : <>
           {navigation.heading}
-          {items && !error && <span className="result-count subtle" aria-live="polite">{shownCount} 项</span>}
+          {items && !error && <span className="result-count subtle" aria-live="polite">{m.items(shownCount)}</span>}
           {returnButton}
           <span className="subtle truncate" role="status" title={captured?'':notice}>{!captured && notice}</span>
           {range==='pinned' && rows.length>1 && <span className="pin-order-hint" title="Alt + ↑ ↓">
-            {orderable ? '拖动排序' : '清除条件后可排序'}
+            {orderable ? m.dragSort : m.clearToSort}
           </span>}
         {range!=='recycle-bin' && <Filters {...filterProps} scope={rangeName} count={rows.length} checkCover={checkCover} dragging={drag.dragging}/>}
-          <button className="plain choose-many" aria-label="多选" disabled={!rows.length}
+          <button className="plain choose-many" aria-label={m.multi} disabled={!rows.length}
             onClick={()=>withDraftCheck(()=>{
               changedWork()
               selection.reset({ids:new Set()})
-            })}><CheckCheck size={16}/><span>多选</span></button>
+            })}><CheckCheck size={16}/><span>{m.multi}</span></button>
           <div className="view-options flex items-center">
             {(['standard','compact'] as const).map(mode=><button key={mode} className="choice icon"
-              aria-label={mode==='standard'?'标准':'紧凑'} aria-pressed={density===mode} onClick={()=>switchDensity(mode)}>
+              aria-label={mode==='standard'?m.standard:m.compact} aria-pressed={density===mode} onClick={()=>switchDensity(mode)}>
               {mode==='standard'?<TextAlignStart size={18}/>:<List size={18}/>}</button>)}
-            <button className="choice icon" aria-label="详情栏" disabled={!!error || (range==='recycle-bin' ? !rows.length : !current)}
+            <button className="choice icon" data-toggle-detail aria-label={m.inspector} disabled={!!error || (range==='recycle-bin' ? !rows.length : !current)}
               aria-pressed={!!detail || !!recycleObject} onClick={()=>{
                 if (detail) return close()
                 if (recycleObject) return closeRecycleObject()
@@ -1923,7 +1961,7 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           </div>
           {range==='recycle-bin' && <button className="plain clear-bin" onKeyDown={singleEnter}
             disabled={dataBlocked || !recycle.counts.total} onClick={()=>startPurge({mode:'empty'})}>
-            <Trash2 size={15}/>清空回收站</button>}</>}
+            <Trash2 size={15}/>{m.emptyTrash}</button>}</>}
         </div>
         {range==='recycle-bin' && items && !error && <RecycleBinTabs type={recycleType} onType={type=>{
           setRecycleType(type)
@@ -1947,36 +1985,36 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           restoreBusy={restoreBusy}/>}
         {range!=='recycle-bin' && <Chips {...filterProps} dragging={drag.dragging}/>}
         {!error && unavailable.length > 0 && <details className="invalid-addresses">
-          <summary>{unavailable.length} 项网址异常，原记录已保留</summary>
-          <p>无法安全打开以下资源，请按资源 ID 核查。</p>
+          <summary>{m.fmt(m.invalidRecords,{count:unavailable.length})}</summary>
+          <p>{m.checkId}</p>
           {unavailable.map(id => <p key={id}>{id}</p>)}
         </details>}
-        {error ? <div role="alert">{captured && <p>{notice}</p>}{error}
-          {error !== reenter && <button className="plain" onClick={() => void load()}>重新加载</button>}
-        </div> : !items ? session ? <div className="library-skeleton" role="status" aria-label="正在读取资源库" data-density={density}>
-          <span className="sr-only">正在读取资源库…</span>
+        {error ? <div role="alert">{captured && <p>{notice}</p>}{error==='access'?reenter:m.loadFailed}
+          {error !== 'access' && <button className="plain" onClick={() => void load()}>{m.reload}</button>}
+        </div> : !items ? session ? <div className="library-skeleton" role="status" aria-label={m.loading} data-density={density}>
+          <span className="sr-only">{m.loadingMore}</span>
           {Array.from({length:16},(_,i)=><div key={i} aria-hidden="true"><i/><i/><i/><i/><i/></div>)}
         </div> : <p role="status">{reenter}</p> :
           reading && range!=='recycle-bin' && !items.length ? <p role="status">{refreshing}</p> :
-          range!=='recycle-bin' && items.length === 0 && unavailable.length ? <p role="status">暂无可打开的资源</p> :
+          range!=='recycle-bin' && items.length === 0 && unavailable.length ? <p role="status">{m.nothingOpen}</p> :
           !range && !filtered && !query.trim() && items.length === 0 ? <div className="empty-result empty-library">
             <Bookmark size={24} aria-hidden="true"/>
-            <p role="status">资源库为空</p>
+            <p role="status">{m.empty}</p>
             <div className="empty-actions">
-              <button className="action" disabled={!canCapture} onKeyDown={singleEnter} onClick={capture}>收藏第一个网址</button>
+              <button className="action" disabled={!canCapture} onKeyDown={singleEnter} onClick={capture}>{m.first}</button>
               <button className="plain outlined" disabled={!canCapture} onKeyDown={singleEnter}
-                onClick={()=>withDraftCheck(()=>applyRange('settings',true))}>导入浏览器书签</button>
+                onClick={()=>withDraftCheck(()=>applyRange('settings',true))}>{m.importBookmarks}</button>
             </div></div> :
           range==='recycle-bin' ? null : <>
           {!rows.length && range!=='recycle-bin' && filtered && !query.trim() ?
             <FilterEmpty {...filterProps} total={index.length} across={across}/> :
             !rows.length && range && !query.trim() ? <div className="empty-result">
             <FolderOpen size={24} aria-hidden="true"/>
-            <p role="status">{range==='inbox' ? '收集箱为空' : range==='pinned' ? '还没有固定资源' :
-              range==='recent' ? '最近没有收藏' : range.startsWith('tag:') ? '还没有使用这个标签' : '集合为空'}</p>
-            <button className="plain" disabled={!!selection.batch} onKeyDown={singleEnter} onClick={()=>switchRange()}>到全部资源中整理</button>
-          </div> : !rows.length && <div className="empty-result"><Search size={24} aria-hidden="true"/><p role="status">没有匹配的资源</p>
-            <button className="plain" disabled={!!selection.batch} onKeyDown={singleEnter} onClick={clearSearch}>清空搜索</button></div>}
+            <p role="status">{range==='inbox' ? m.emptyInbox : range==='pinned' ? m.noPinned :
+              range==='recent' ? m.emptyRecent : range.startsWith('tag:') ? m.emptyTag : m.emptyGroup}</p>
+            <button className="plain" disabled={!!selection.batch} onKeyDown={singleEnter} onClick={()=>switchRange()}>{m.organizeAll}</button>
+          </div> : !rows.length && <div className="empty-result"><Search size={24} aria-hidden="true"/><p role="status">{m.noMatches}</p>
+            <button className="plain" disabled={!!selection.batch} onKeyDown={singleEnter} onClick={clearSearch}>{m.resetSearch}</button></div>}
           <RowTools.Provider value={rowTools}>
           <ResourceList sort={drag.sort} formatRow={displayRow} coverRef={checkCover} items={rows} collection={collection} pool={pool} selection={{...selection,
               select:(...args)=>withDraftCheck(()=>selection.select(...args)),
@@ -2002,12 +2040,12 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           purge={()=>startPurge({objectType:binKind,targetIds:[binItem.id],name:'title' in binItem?binItem.title:binItem.name})}/>}
       {detail && !recycleDetail && <Inspector sheet={modalDetail && !guarding && !capturing && !restoreIntent} close={close} escape={exitEditor}>
         <div className="inspector-title flex items-center">
-          <h2>资源详情</h2>
+          <h2>{m.resourceDetails}</h2>
           {!draft && <button className="plain edit-toggle" onKeyDown={singleEnter}
             onClick={()=>begin(detail)}>
-            <Pencil size={14}/>编辑
+            <Pencil size={14}/>{m.edit}
           </button>}
-          <button className="plain icon" aria-label="关闭详情" ref={closeButton} onKeyDown={singleEnter} onClick={close}><X size={18}/></button>
+          <button className="plain icon" data-close-detail aria-label={m.closeDetails} ref={closeButton} onKeyDown={singleEnter} onClick={close}><X size={18}/></button>
         </div>
         {returnButton}
         <Details key={detail.id} request={request} onIconChange={confirmedIcon} item={detail} editor={editor}
@@ -2019,30 +2057,30 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
           <label>
             <input type="checkbox" checked={draft.links?.inbox?.active ?? detail.inbox}
               disabled={draft.status==='saving' || draft.status==='unknown'}
-              onChange={e=>editor.changeLinks(detail.id,{inbox:e.target.checked})}/>加入收集箱
+              onChange={e=>editor.changeLinks(detail.id,{inbox:e.target.checked})}/>{m.addInbox}
           </label>
           <button className="plain" onKeyDown={singleEnter} onClick={exitEditor}
-            disabled={draft.status==='saving'}>{draft.status==='editing'?'取消':'关闭'}</button>
+            disabled={draft.status==='saving'}>{draft.status==='editing'?m.cancel:m.close}</button>
           <button className="action edit-toggle" title="Ctrl + Enter" onKeyDown={singleEnter} aria-disabled={draft.status==='saving'}
             onClick={()=>void editor.submit(detail.id)}>
             {draft.status==='saving' && <LoaderCircle className="busy-wheel" size={15}/>}
-            {draft.status==='failed' ? '重试保存' : draft.status==='unknown' ?
-              draft.receipt ? '重新读取' : draft.retryAllowed ? '按原操作号重试' : '重新核对' :
-              draft.status==='saving' ? '正在保存…' : '完成'}
+            {draft.status==='failed' ? m.saveAgain : draft.status==='unknown' ?
+              draft.receipt ? m.reread : draft.retryAllowed ? m.retryId : m.checkAgain :
+              draft.status==='saving' ? m.savingMore : m.done}
           </button>
         </footer>}
       </Inspector>}
       </DetailSplit>}
-      {batch && range!=='recycle-bin' && open && current && <aside aria-label="选择摘要">
-        <div className="inspector-title flex items-center"><h2>选择摘要</h2></div>
+      {batch && range!=='recycle-bin' && open && current && <aside aria-label={m.summary}>
+        <div className="inspector-title flex items-center"><h2>{m.summary}</h2></div>
         <section className="summary-panel">
           <div className="head-card items-center">
             {selected.slice(0,3).map(item=><SiteIcon item={item} key={item.id}/>)}
-            <h2>已选 {selected.length} 项</h2>
+            <h2>{m.selectedItems(selected.length)}</h2>
           </div>
           {selected.slice(0,5).map(item=><p className="truncate" key={item.id} title={item.title}>{item.title}</p>)}
-          {selected.length>5 && <p>另有 {selected.length-5} 项</p>}
-          <dl><dt>未归类</dt><dd>{selected.filter(row=>!row.groups.length).length} 项</dd></dl>
+          {selected.length>5 && <p>{m.fmt(m.moreSelected,{items:m.items(selected.length-5)})}</p>}
+          <dl><dt>{m.uncategorized}</dt><dd>{m.items(selected.filter(row=>!row.groups.length).length)}</dd></dl>
         </section>
       </aside>}
     </div>
@@ -2058,8 +2096,8 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
     }}/>
     {organization.problem && <div className="search-feedback" role="alert">{organization.problem}
       {organization.retry ? <button className="plain" disabled={organization.busy} onKeyDown={singleEnter}
-        onClick={organization.retry}>核对并重试整理</button> :
-        <button className="plain" disabled={organization.busy} onClick={organization.refresh}>{organization.resolved ? '知道了' : '重新读取'}</button>}
+        onClick={organization.retry}>{m.retryOrg}</button> :
+        <button className="plain" disabled={organization.busy} onClick={organization.refresh}>{organization.resolved ? m.gotIt : m.reread}</button>}
     </div>}
     {organizing && <Organizer key={organizing.initialTarget} initialTarget={organizing.initialTarget}
       create={()=>navigation.createTarget(id=>setCreated({id,checked:organizing.checked,targets:organizing.targets,addOnly:organizing.addOnly}))}
@@ -2085,67 +2123,84 @@ function Library({initial,readFailed=false,launch,target:launchTarget}:{initial?
       save={()=>{if (guard.to) void saveAndLocate(draft.id,guard.to)}}/>}
     {/* Closing both dialogs restores the draft cursor in closeCapture. Only
         return from X1 to its trigger while the capture form is still mounted. */}
-    {capturing && <Modal className="capture-dialog h2-capture" title="收藏网址" initial="#capture-url:enabled"
+    {capturing && <Modal className="capture-dialog h2-capture" title={m.collectTitle} initial="#capture-url:enabled"
       finalFocus={draft ? false : undefined} close={busy || pending ? undefined : ()=>leaveCapture()}>
       <form onSubmit={event => { event.preventDefault(); void save() }} onKeyDown={event => {
         if (event.key === 'Enter' && (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault()
       }}>
-        <header className="capture-header"><Bookmark size={18}/><h2>收藏网址</h2>
-          <button type="button" className="plain icon" aria-label="关闭收藏" disabled={busy || !!pending} onClick={()=>leaveCapture()}><X size={18}/></button>
+        <header className="capture-header"><Bookmark size={18}/><h2>{m.collectTitle}</h2>
+          <button type="button" className="plain icon" aria-label={m.closeCapture} disabled={busy || !!pending} onClick={()=>leaveCapture()}><X size={18}/></button>
         </header>
-        {issue && <p id="capture-url-error" role="alert">{issue}
+        {issue && <p id="capture-url-error" role="alert">
+          {typeof issue==='string' ? m[issue] : 'details' in issue ? issue.details(locale) :
+            (issue.pending ? m.pendingCapture : '')+m.expired+reenter}
           {unfinished && duplicate?.id===unfinished.id && <button type="button" className="plain" disabled={busy}
-            onClick={()=>leaveCapture(true)}>查看已有资源</button>}
+            onClick={()=>leaveCapture(true)}>{m.viewOriginal}</button>}
         </p>}
-        <CaptureDetails initialUrl={captureUrl} urlRef={field} urlInvalid={issue===invalid || issue===tooLong} request={request} onIconChange={confirmedIcon}
+        <CaptureDetails initialUrl={captureUrl} urlRef={field} urlInvalid={issue==='invalidUrl' || issue==='longUrl'} request={request} onIconChange={confirmedIcon}
           onUrlChange={()=>{setCaptureUrl(field.current?.value ?? '');setIssue('');setFailed(undefined);setDeletedMatch(undefined)}}
           duplicate={deletedMatch ? <div className="duplicate-address">
-            该资源已在回收站，未保存本次输入。<button type="button" className="plain"
-              onClick={()=>setCaptureGuard('deleted')}>查看回收站对象</button>
+            {m.inTrash}<button type="button" className="plain"
+              onClick={()=>setCaptureGuard('deleted')}>{m.viewDeleted}</button>
           </div> : !unfinished && duplicate ? <div className="duplicate-address">
-            网址已收藏。<button type="button" className="plain" onClick={()=>leaveCapture(true)}>查看已有资源</button>
-          </div> : duplicates.length>1 ? <p role="alert">多条历史资源对应此网址，请核对原记录。</p> : undefined}
+            {m.already}<button type="button" className="plain" onClick={()=>leaveCapture(true)}>{m.viewOriginal}</button>
+          </div> : duplicates.length>1 ? <p role="alert">{m.ambiguousCapture}</p> : undefined}
           form={captureForm} errors={captureErrors} collections={groups} tags={relations.tags}
           disabled={busy || !!pending || !!unfinished} expanded={captureExpanded} toggle={()=>setCaptureExpanded(!captureExpanded)}
           change={form=>{setCaptureForm(form);setCaptureErrors({});setIssue('')}}/>
-        {cacheWarning && <p role="alert">收藏请求仅在本页保留，刷新可能丢失</p>}
+        {cacheWarning && <p role="alert">{m.captureCache}</p>}
         <div className="capture-footer" onMouseDown={e=>{
           // Closing tag suggestions on blur can move the footer between
           // mouse-down and click. Submit resolves the pending input itself.
           if (document.activeElement?.id==='capture-tags') e.preventDefault()
         }}>
           <label><input type="checkbox" disabled={busy || !!pending || !!unfinished} checked={captureForm.inbox}
-            onChange={e=>setCaptureForm({...captureForm,inbox:e.target.checked})}/>加入收集箱</label>
-          <button type="button" className="plain" disabled={busy || !!pending} onClick={()=>leaveCapture()}>取消</button>
+            onChange={e=>setCaptureForm({...captureForm,inbox:e.target.checked})}/>{m.addInbox}</label>
+          <button type="button" className="plain" disabled={busy || !!pending} onClick={()=>leaveCapture()}>{m.cancel}</button>
           <button className="action" aria-busy={busy} disabled={busy}>{busy ?
-            <><LoaderCircle className="busy-wheel" size={14}/>正在保存…</> : unfinished ? unfinished.steps.some(step=>step.status==='unknown') ? '重新核对' : '重试补写' :
-              pending ? '核对并重试' : failed ? '重试收藏' : '确认收藏'}</button>
+            <><LoaderCircle className="busy-wheel" size={14}/>{m.savingMore}</> : unfinished ? unfinished.steps.some(step=>step.status==='unknown') ? m.checkAgain : m.retryExtra :
+              pending ? m.checkRetry : failed ? m.retryCapture : m.confirmCapture}</button>
         </div>
       </form>
     </Modal>}
     {captureGuard && <Modal className="capture-dialog edit-dialog capture-guard"
       finalFocus={draft ? ()=>!!field.current : undefined}
-      title={captureGuard==='close'?'保存修改？':'放弃本次修改？'} close={()=>setCaptureGuard(undefined)}>
+      title={captureGuard==='close'?m.saveChanges:m.discardQuestion} close={()=>setCaptureGuard(undefined)}>
       <header className="flex items-center justify-between">
-        <h2>{captureGuard==='close'?'保存修改？':'放弃本次修改？'}</h2>
-        <button className="plain icon" aria-label="关闭" onClick={()=>setCaptureGuard(undefined)}><X size={17}/></button>
+        <h2>{captureGuard==='close'?m.saveChanges:m.discardQuestion}</h2>
+        <button className="plain icon" aria-label={m.close} onClick={()=>setCaptureGuard(undefined)}><X size={17}/></button>
       </header>
-      {captureGuard==='view' && <p>网址已收藏。</p>}
-      {captureGuard==='deleted' && <p>该资源已在回收站。放弃修改后将前往查看原资源。</p>}
-      <p className="subtle">{unfinished ? '已保存的内容不受影响。放弃后将丢失未写入的输入。' : '本次修改了'+(changes.join('、') || '网址')+'。'}</p>
+      {captureGuard==='view' && <p>{m.already}</p>}
+      {captureGuard==='deleted' && <p>{m.viewTrash}</p>}
+      <p className="subtle">{unfinished ? m.discardUnfinished : m.fmt(m.changedFields,{fields:changes.join(m.separator) || m.url})}</p>
       <div className="flex justify-end gap-2">
         <button className="plain discard" disabled={captureGuard==='view' && !duplicate} onClick={()=>{
           closeCapture()
           if (captureGuard==='deleted' && deletedMatch) navigate({kind:'view-deleted',id:deletedMatch})
           if (captureGuard==='view' && duplicate) navigate({kind:'view',id:duplicate.id})
-        }}>放弃修改</button>
+        }}>{m.discard}</button>
         {captureGuard==='close' && <button className="action"
           disabled={!!unfinished || !!deletedMatch || !address(captureUrl.trim()) ||
             !!Object.keys(captureValues(normalizeCaptureTags(captureForm,relations.tags)).errors).length || duplicates.length>0}
-          onClick={()=>{setCaptureGuard(undefined);void save()}}>保存并离开</button>}
+          onClick={()=>{setCaptureGuard(undefined);void save()}}>{m.saveLeave}</button>}
       </div>
     </Modal>}
   </Collections.Provider></SiteCache.Provider>
+}
+type EntryProblem='replaced'|'verifyLibrary'|'authorize'|'badLaunch'|'offline'
+function EntryError({problem}:{problem:EntryProblem}) {
+  const locale=useSyncExternalStore(subscribeLanguage,browserLocale)
+  const m=messages(locale)
+  return <LocaleProvider locale={locale}>
+    <p className="entry-message" role="alert">
+      {problem==='badLaunch'?m.fmt(m.badLaunch,{action:m.authorize}):m[problem]}
+      {(problem==='replaced'||problem==='verifyLibrary') &&
+        <button className="plain" onClick={()=>location.reload()}>{m.reopen}</button>}
+    </p>
+  </LocaleProvider>
+}
+function showEntry(problem:EntryProblem) {
+  root.render(<EntryError problem={problem}/>)
 }
 const root = createRoot(document.getElementById('root')!)
 async function connect(token:string,launch?:LaunchView,target?:LaunchTarget) {
@@ -2159,8 +2214,7 @@ async function connect(token:string,launch?:LaunchView,target?:LaunchTarget) {
     generation=result.generation
     if (generation) scope+='.'+generation
   } catch {
-    root.render(<p className="entry-message" role="alert">无法核对当前资源库，请重新进入。
-      <button className="plain" onClick={()=>location.reload()}>重新进入</button></p>)
+    showEntry('verifyLibrary')
     return
   }
   try {
@@ -2216,10 +2270,10 @@ async function resumeDesktop(target?:LaunchTarget) {
   }
   const grant = await response.json()
   if (session) return
-  reenter = authorizeBrowser
+  desktopEntry = true
   document.title = 'Foltide'
   if (response.status===401 && grant.mode==='desktop') {
-    root.render(<p className="entry-message" role="alert">{authorizeBrowser}</p>)
+    showEntry('authorize')
     return
   }
   if (!response.ok || grant.desktop!==true || !grant.token || !grant.scope) throw Error()
@@ -2227,12 +2281,12 @@ async function resumeDesktop(target?:LaunchTarget) {
   await connect(grant.token,'resume',target)
 }
 if (location.hash.startsWith('#launch=')) {
-  void launchDesktop().catch(()=>root.render(<p role="alert">启动链接已失效，{reenter}。</p>))
+  void launchDesktop().catch(()=>showEntry('badLaunch'))
 } else {
   const target = extensionTarget()
   window.addEventListener('foltide-scope',event => { scope = (event as CustomEvent<string>).detail },{once:true})
   window.addEventListener('foltide-session',event => void connect((event as CustomEvent<string>).detail,undefined,target),{once:true})
   void resumeDesktop(target).catch(()=>{
-    if (!session) root.render(<p className="entry-message" role="alert">无法连接本机服务，请重新进入资源库。</p>)
+    if (!session) showEntry('offline')
   })
 }

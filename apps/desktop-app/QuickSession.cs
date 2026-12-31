@@ -5,7 +5,10 @@ record QuickDraft(string Url="",string Title="",string Note="",bool Inbox=false,
     string SourceName="",string SourceUrl="",string[]? CollectionIds=null,string[]? TagIds=null,
     string[]? NewCollections=null,string[]? NewTags=null,string? LibraryId=null,string? ExpectedId=null);
 
-record QuickResult(string State,string Message,Receipt? Receipt=null);
+record QuickResult(string State,DesktopMessage? Notice=null,Receipt? Receipt=null)
+{
+    public string Message=>Notice?.Text ?? "";
+}
 
 sealed class QuickSession(HostClient host)
 {
@@ -64,15 +67,15 @@ sealed class QuickSession(HostClient host)
 
     public async Task<QuickResult> Submit(bool forceInbox=false)
     {
-        if (Busy) return new("busy","");
-        if (pending!=null) return new("unknown","写入结果待核对");
+        if (Busy) return new("busy");
+        if (pending!=null) return new("unknown",DesktopLocale.Pending);
         if (forceInbox && !draft.Inbox) SetDraft(draft with {Inbox=true});
-        if (!host.CanSend) return new("failed","本机服务未连接，已保留草稿。");
+        if (!host.CanSend) return new("failed",DesktopLocale.Disconnected);
         if (string.IsNullOrEmpty(library) || library!=draft.LibraryId)
-            return new("failed","无法确认原资源库，已保留草稿。");
+            return new("failed",DesktopLocale.UnknownLibrary);
         var url=draft.Url.Trim();
-        if (ResourceAddress.Parse(url)==null) return new("failed","请检查网址，已保留草稿。");
-        if (draft.ExpectedId!=null && !HasAdditions) return new("retained","已收藏，可追加归属。");
+        if (ResourceAddress.Parse(url)==null) return new("failed",DesktopLocale.InvalidUrl);
+        if (draft.ExpectedId!=null && !HasAdditions) return new("retained",DesktopLocale.Existing);
         submittedRevision=revision;
         pending=new(retryOp ?? Guid.NewGuid(),url,draft.Title,draft.Note,draft.CollectionIds ?? [],
             draft.NewTags ?? [],draft.Inbox,draft.SourceName=="" ? null : draft.SourceName,
@@ -83,8 +86,8 @@ sealed class QuickSession(HostClient host)
 
     public async Task<QuickResult> Check()
     {
-        if (Busy) return new("busy","");
-        if (pending==null) return new("ignored","");
+        if (Busy) return new("busy");
+        if (pending==null) return new("ignored");
         return await Send(pending,true);
     }
 
@@ -94,38 +97,38 @@ sealed class QuickSession(HostClient host)
         try
         {
             var reply=check ? await host.Check(request) : await host.Save(request);
-            if (!Matches(request,reply)) return new("unknown","回执与原操作不符，请核对结果。");
+            if (!Matches(request,reply)) return new("unknown",DesktopLocale.ReceiptMismatch);
             pending=null;
-            if (submittedRevision!=revision && HasDraft) return new("ignored","",reply);
-            if (reply.State=="deleted") return new("deleted","该资源已在回收站。",reply);
+            if (submittedRevision!=revision && HasDraft) return new("ignored",null,reply);
+            if (reply.State=="deleted") return new("deleted",DesktopLocale.InTrash,reply);
             if (HasDraft && reply.Existing && (DifferentBody(request,reply.Item) ||
                 request.Title.Trim() is {Length:>0} title && title!=reply.Item.Title))
             {
                 // Only the text is still outstanding. The confirmed additions are no longer edits.
                 draft=draft with {ExpectedId=reply.Item.Id,Inbox=false,CollectionIds=[],TagIds=[],NewCollections=[],NewTags=[]};
-                return new("retained","已收藏，原正文未改动，本次输入已保留。",reply);
+                return new("retained",DesktopLocale.Retained,reply);
             }
             Clear();
-            return new("saved",reply.Existing ? "已收藏" : "收藏成功",reply);
+            return new("saved",reply.Existing ? DesktopLocale.AlreadySaved : DesktopLocale.Saved,reply);
         }
         catch (HttpRequestException e) when (check ? e.StatusCode==HttpStatusCode.NotFound :
             e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
         {
             pending=null;
-            if (submittedRevision!=revision && HasDraft) return new("ignored","");
+            if (submittedRevision!=revision && HasDraft) return new("ignored");
             if (check)
             {
                 // Only a subsequent explicit retry may send this request again.
                 if (HasDraft) retryOp=request.Op;
-                return new("failed",HasDraft ? "未找到写入回执，已保留草稿。" : "未找到写入回执。");
+                return new("failed",HasDraft ? DesktopLocale.MissingKept : DesktopLocale.Missing);
             }
             return new("failed",e.StatusCode==HttpStatusCode.Conflict ?
-                "原目标已变化，请检查网址和归属。已保留草稿。" : "保存失败，请检查输入。已保留草稿。");
+                DesktopLocale.Conflict : DesktopLocale.SaveFailed);
         }
         catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or
             ObjectDisposedException or JsonException or InvalidDataException)
         {
-            return new("unknown","写入结果待核对");
+            return new("unknown",DesktopLocale.Pending);
         }
         finally { Busy=false; }
     }

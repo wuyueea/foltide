@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import { writeFile, readFile, mkdir, readdir } from 'node:fs/promises'
+import { writeFile, readFile, mkdir, readdir, unlink } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -59,6 +59,10 @@ test('F2 · HTML 分组、地址保护、文件内去重、预览取消及导入
     '<DT><A HREF="https://NEW.example/">重复</A></DL></DL></DL>'
   const plan = await h.post('import-bookmarks/preview',{html})
   assert.deepEqual([plan.newItems.length,plan.duplicates.length,plan.inRecycleBin.length,plan.invalid.length],[2,2,1,1])
+  assert.deepEqual([...plan.duplicates,...plan.inRecycleBin,...plan.invalid].map(x=>[x.reason,x.reasonCode]),[
+    ['资源库已有此地址','bookmarks.already_in_library'],['文件内重复','bookmarks.duplicate_in_file'],
+    ['原地址仍在回收站','bookmarks.in_recycle_bin'],['需要有效的 HTTP 或 HTTPS 网址，且不能含登录信息。','bookmarks.invalid_url'],
+  ])
   assert.equal(plan.folders[0].reuse,true)
   assert.equal(plan.folders[1].name,'📚'.repeat(40))
   assert.deepEqual((await h.list()).items,[edited])
@@ -74,6 +78,29 @@ test('F2 · HTML 分组、地址保护、文件内去重、预览取消及导入
   const next = await h.restart()
   assert.deepEqual(await next.list(),state)
   assert.equal((await next.post('recycle-bin')).resources[0].id,deleted.id)
+})
+
+test('R2-2a · 书签空文件提示与双语系统文件夹规避，清理和快照保留中文错误与机器码',async t=>{
+  const h = await connect(t)
+  for (const [path,body,error,errorCode] of [
+    ['import-bookmarks/preview',{html:' '},'请选择浏览器导出的书签 HTML。','bookmarks.empty_html'],
+    ['import-bookmarks/preview',{html:'<DL></DL>'},'未找到浏览器书签。','bookmarks.none_found'],
+    ['purge',{mode:'empty'},'请核对永久删除的预览和确认。','purge.invalid_confirmation'],
+    ['purge-preview',{mode:'expired',retentionDays:0},'请核对清理目标和保留天数。','purge.invalid_scope_or_retention'],
+    ['snapshots/preview',{id:uuid()},'找不到本地快照。','snapshots.not_found'],
+  ]) assert.deepEqual(await h.post(path,body,400),{error,errorCode})
+  const {id} = await h.post('snapshots/create')
+  await writeFile(join(h.dir,'snapshots',id+'.manual.sqlite3'),'invalid snapshot')
+  assert.deepEqual(await h.post('snapshots/preview',{id},400),
+    {error:'快照完整性校验失败。',errorCode:'snapshots.integrity_failed'})
+  const names = ['全部资源','收集箱','已固定','最近收藏','回收站','All Resources','ＩＮＢＯＸ','Pinned','Recent','Trash']
+  const html = names.map((name,i)=>'<H3> '+name+' </H3><DL><A HREF="https://folder.example/'+i+'">书签</A></DL>').join('')
+  const {preview,folders} = await h.post('import-bookmarks/preview',{html})
+  const expected = names.map(name=>name+'（导入）')
+  assert.deepEqual(folders.map(x=>x.name),expected)
+  const result = await h.post('import-bookmarks/apply',{html,preview,mapFolders:true})
+  assert.equal(result.createdCollections,names.length)
+  assert.deepEqual((await h.list()).collections.map(x=>x.name).sort(),expected.sort())
 })
 
 // Independently read local records from the host's seekable ZIP.
@@ -165,7 +192,11 @@ test('F2 · ZIP 分块解包分别限制库、清单与偏好，拒绝伪造长�
       for (const override of [entry,{compressed:entry.compressed},{length:limit},overflow]) {
         const body = {zipBase64:zip(files,{[name]:override}),restorePreferences:true}
         const rejected = await h.post('backup/preview',body,400)
-        if (override===overflow) assert.match(rejected.error,/解包内容超过大小限制/)
+        if (override===entry) assert.equal(rejected.errorCode,'backup.empty_or_too_large')
+        if (override===overflow) {
+          assert.match(rejected.error,/解包内容超过大小限制/)
+          assert.equal(rejected.errorCode,'backup.unpacked_too_large')
+        }
         assert.deepEqual(await h.post('backup/restore',{...body,preview},400),rejected)
         assert.deepEqual(await h.list(),current)
         assert.deepEqual(await h.post('preferences'),prefs)
@@ -176,10 +207,11 @@ test('F2 · ZIP 分块解包分别限制库、清单与偏好，拒绝伪造长�
   }
 })
 
-test('F2 · 站标获取网络兼容旧偏好与旧 ZIP，显式选择随偏好导出恢复',async t=>{
+test('F2 · 站标获取网络兼容旧偏好与旧 ZIP，新老库各自保留默认值，语言随偏好导出恢复',async t=>{
   let h = await connect(t)
-  await h.post('save-preferences',defaults)
-  h = await h.restart()
+  await h.stop()
+  await writeFile(join(h.dir,'preferences.json'),JSON.stringify(defaults))
+  h = await connect(t,h.id,false)
   assert.deepEqual(await h.post('preferences'),defaults)
   async function backup(prefs) {
     const {zipBase64} = await h.post('backup/export',{includePreferences:true})
@@ -193,6 +225,9 @@ test('F2 · 站标获取网络兼容旧偏好与旧 ZIP，显式选择随偏好�
     return h.post('preferences')
   }
   const legacy = await backup(defaults)
+  await h.post('save-preferences',{...defaults,theme:'light'})
+  assert.deepEqual(await restore(legacy),defaults)
+  assert.equal((await h.post('desktop/port-info')).configuredPort,42731)
   const direct = {...defaults,siteIconProxy:'direct'}
   await h.post('save-preferences',direct)
   assert.deepEqual(await h.post('save-preferences',defaults),direct)
@@ -205,11 +240,21 @@ test('F2 · 站标获取网络兼容旧偏好与旧 ZIP，显式选择随偏好�
   await h.post('save-preferences',{...defaults,theme:'light'})
   assert.deepEqual(await restore(legacy),direct)
   assert.deepEqual(await h.post('save-preferences',{...defaults,siteIconProxy:null}),defaults)
+  h = await connect(t)
+  const modern = {...direct,defaultsVersion:2}
+  assert.deepEqual(await restore(legacy),modern)
+  assert.equal((await h.post('desktop/port-info')).configuredPort,12345)
+  const english = {...modern,language:'en'}
+  await h.post('save-preferences',{...defaults,language:'en'})
+  const translated = await backup(english)
+  await h.post('save-preferences',{...defaults,language:'zh-CN',siteIconProxy:'system'})
+  assert.deepEqual(await restore(translated),english)
+  assert.deepEqual(await restore(legacy),english)
 })
 
 test('F2 · 独立 ZIP、摘要与库内校验、带偏好恢复、保护快照及本地回滚', async t=>{
   const h = await connect(t)
-  const prefs = {...defaults,recycleRetention:'90'}
+  const prefs = {...defaults,recycleRetention:'90',siteIconProxy:'direct',defaultsVersion:2}
   await h.post('save-preferences',prefs)
   await h.post('save-preferences',defaults)
   assert.deepEqual(await h.post('preferences'),prefs)
@@ -234,6 +279,9 @@ test('F2 · 独立 ZIP、摘要与库内校验、带偏好恢复、保护快照�
   }
   const clean = await h.post('backup/export')
   assert.ok(!unzip(Buffer.from(clean.zipBase64,'base64'))['preferences.json'])
+  const cleanPlan = await h.post('backup/preview',{zipBase64:clean.zipBase64})
+  assert.deepEqual(await h.post('backup/restore',{zipBase64:clean.zipBase64,preview:cleanPlan.preview,restorePreferences:true},400),
+    {error:'备份未包含偏好。',errorCode:'backup.no_preferences'})
   await h.save('https://after.example')
   await h.post('save-preferences',{...defaults,theme:'light'})
   const current = await h.list()
@@ -256,13 +304,24 @@ test('F2 · 独立 ZIP、摘要与库内校验、带偏好恢复、保护快照�
   }
   const corrupted = Buffer.from(zip(files),'base64')
   corrupted[corrupted.indexOf(manifest.createdAt)+3] ^= 1 // valid date, invalid manifest CRC
-  for (const zipBase64 of ['AAAA', corrupted.toString('base64'), zip({...files,'../escape':bogus}),
-    repack('library.sqlite3',await readFile(invalidPath)),
-    repack('preferences.json',Buffer.from(JSON.stringify({...prefs,token:'reject'}))),
-    zip({...files,'manifest.json':Buffer.from(JSON.stringify(broken))}),
-    zip({...files,'library.sqlite3':bogus,'manifest.json':Buffer.from(JSON.stringify(forged))})]) {
-    await h.post('backup/preview',{zipBase64,restorePreferences:true},400)
-    await h.post('backup/restore',{zipBase64,restorePreferences:true,preview:preview.preview},400)
+  const withManifest = value=>zip({...files,'manifest.json':Buffer.from(JSON.stringify(value))})
+  for (const [zipBase64,code] of [
+    ['AAAA','unreadable'],[corrupted.toString('base64'),'corrupted'],
+    [zip({...files,'../escape':bogus}),'invalid_entry_count'],
+    [zip({'../escape':bogus,'manifest.json':files['manifest.json']}),'disallowed_entry'],
+    [zip({'preferences.json':files['preferences.json'],'manifest.json':files['manifest.json']}),'missing_required_entries'],
+    [repack('library.sqlite3',await readFile(invalidPath)),'unreadable'],
+    [repack('preferences.json',Buffer.from(JSON.stringify({...prefs,token:'reject'}))),'unreadable'],
+    [repack('preferences.json',Buffer.from(JSON.stringify({...prefs,language:'invalid'}))),'invalid_preferences'],
+    [withManifest({...manifest,formatVersion:0}),'manifest_mismatch'],
+    [withManifest({...manifest,counts:{...manifest.counts,resources:0}}),'counts_mismatch'],
+    [withManifest(broken),'hash_mismatch'],
+    [zip({...files,'library.sqlite3':bogus,'manifest.json':Buffer.from(JSON.stringify(forged))}),'unreadable'],
+  ]) {
+    const rejected = await h.post('backup/preview',{zipBase64,restorePreferences:true},400)
+    assert.equal(rejected.errorCode,'backup.'+code)
+    assert.match(rejected.error,/\p{Script=Han}/u)
+    assert.deepEqual(await h.post('backup/restore',{zipBase64,restorePreferences:true,preview:preview.preview},400),rejected)
   }
   assert.deepEqual(await h.list(),current)
   assert.deepEqual(await h.post('snapshots'),[manual])
@@ -367,9 +426,10 @@ test('F2 · WAL 模式下恢复偏好失败回退原库，连接可继续使用'
   const h = await connect(t,seed.id,false)
   await h.save('https://rollback.example')
   const before = await h.list()
+  await unlink(join(h.dir,'preferences.json'))
   await mkdir(join(h.dir,'preferences.json'))
   const {preview} = await h.post('backup/preview',{zipBase64})
-  await h.post('backup/restore',{zipBase64,restorePreferences:true,preview},503)
+  assert.equal((await h.post('backup/restore',{zipBase64,restorePreferences:true,preview},503)).errorCode,'storage.unavailable')
   assert.deepEqual(await h.list(),before)
   assert.equal((await h.post('snapshots'))[0].reason,'pre-restore')
   await h.save('https://connection.example')
@@ -665,16 +725,13 @@ test('F2 · 所有端点授权、源校验，只有上传端点放宽限制',asy
 })
 
 test('F2 · 隔离 Chrome 预览取消、导入、调整期限、下载、永久删除与整库重载', async t=>{
-  const seed = await connect(t)
-  const deleted = await seed.save('https://trash.example')
-  await seed.remove(deleted)
-  await seed.stop()
-  const host = await startHost(seed.id)
-  t.after(()=>host.stop())
+  const host = await connect(t)
+  const deleted = await host.save('https://trash.example')
+  await host.remove(deleted)
   const browser = await openLibrary(host,true,async page=>{
     await page.context().route('**/*',route=>new URL(route.request().url()).origin===host.origin
       ? route.continue() : route.abort())
-  })
+  },{token:host.token})
   t.after(browser.close)
   const {page} = browser
   page.setDefaultTimeout(15000)

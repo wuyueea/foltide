@@ -1,3 +1,4 @@
+import {useMessages} from './messages'
 import {useContext, useState, type ReactNode} from 'react'
 import {Menu} from '@base-ui/react/menu'
 import {ActionMenu} from '../../packages/ui/ResourceActions'
@@ -9,12 +10,14 @@ type ObjectTarget={origin:HTMLElement,x:number,y:number,actions:Action[]}
 
 // The hook owner creates the provider. Resolve the name and icon inside it.
 function CollectionTitle({id}:{id:string}) {
+  const m=useMessages()
   const collection=useContext(Collections)[id]
   return collection && <div className="collection-object-title"><CollectionMark item={collection} size={17}/>
-    集合<strong className="truncate" title={collection.name}>{collection.name}</strong></div>
+    {m.collection}<strong className="truncate" title={collection.name}>{collection.name}</strong></div>
 }
 
 export function useObjectMenu() {
+  const m=useMessages()
   const [menu,setMenu]=useState<ObjectTarget>()
   const collection=menu?.origin.dataset.collection
   function dismiss() {
@@ -42,7 +45,7 @@ export function useObjectMenu() {
     }
   }
   const node=menu && <ActionMenu origin={menu.origin} point={menu} dismiss={dismiss} leave={()=>setMenu(undefined)}
-    className={collection?'object-menu collection-object':'object-menu'} label="对象操作">
+    className={collection?'object-menu collection-object':'object-menu'} label={m.objectMenu}>
     {collection && <CollectionTitle id={collection}/>}
     {menu.actions.map(action=><Menu.Item key={action.label} nativeButton render={<button type="button"/>}
       disabled={action.disabled} data-danger={action.danger}

@@ -1,21 +1,24 @@
 import { useLayoutEffect, useState, type KeyboardEvent } from 'react'
 import { Check, Folder, LockKeyhole, Plus, TriangleAlert, X } from 'lucide-react'
 import { icons, normalize } from '../../../packages/ui/collectionIcons'
-import { clean, splitTags, tagError } from '../../web/tagInput'
+import { formatMessage, plural } from '../../../packages/ui/i18n'
+import { useQuickMessages } from './messages'
+import { clean, splitTags, tagError } from '../../../packages/ui/tagInput'
 import { edit, send, type State } from './bridge'
 
 const keyOf=(name:string)=>normalize(name.replaceAll('\u200b',''))
 
 export function Collections({state:s}:{state:State}) {
+  const m=useQuickMessages()
   const query=keyOf(s.filter)
   const named=[...s.collections.map(g=>g.name),...s.newGroups].some(name=>keyOf(name)===query)
   const stale=Object.entries(s.selectedGroups).filter(([id])=>!s.collections.some(g=>g.id===id))
   return <div className="inner collection-panel">
-    <input id="filter" aria-label="搜索或新建集合" placeholder="搜索或新建集合" autoComplete="off"
+    <input id="filter" aria-label={m.search} placeholder={m.search} autoComplete="off"
       value={s.filter} onChange={e=>edit('filter',e.target.value)} aria-invalid={!!s.filterError}/>
-    <div className="groups" role="group" aria-label="集合选项">
+    <div className="groups" role="group" aria-label={m.options}>
       {query && !named && <button className="create" data-glyph="plus" onClick={()=>send({type:'pick',value:s.filter})}>
-        <Plus size={15}/><span>新建「{s.filter.trim()}」</span>
+        <Plus size={15}/><span>{formatMessage(m.create,{name:s.filter.trim()})}</span>
       </button>}
       {s.collections.filter(g=>keyOf(g.name).includes(query)).map(g=>{
         const locked=s.originalGroups.includes(g.id)
@@ -29,26 +32,27 @@ export function Collections({state:s}:{state:State}) {
       })}
       {stale.map(([id,name])=><button key={id} aria-pressed="true" data-glyph="warning"
         onClick={()=>send({type:'toggle',field:'collection',value:id})}>
-        <TriangleAlert size={15}/><span>已不可用 · {name}</span><X size={13}/>
+        <TriangleAlert size={15}/><span>{formatMessage(m.unavailable,{name})}</span><X size={13}/>
       </button>)}
       {s.newGroups.filter(name=>keyOf(name).includes(query)).map(name=>
         <button key={'new-'+name} aria-pressed="true" data-glyph="plus"
           onClick={()=>send({type:'remove',field:'collection',value:name})}>
-          <Plus size={15}/><span>{name}</span><small>待新建</small><Check size={15}/>
+          <Plus size={15}/><span>{name}</span><small>{m.newGroup}</small><Check size={15}/>
         </button>)}
     </div>
   </div>
 }
 
 export function Tags({state:s}:{state:State}) {
+  const m=useQuickMessages()
   const [highlight,setHighlight]=useState(-1)
   const names=new Set(s.tagNames.map(keyOf))
   const query=keyOf(clean(s.tagInput))
   const options=s.tags.filter(tag=>!names.has(keyOf(tag.name)) && keyOf(tag.name).includes(query))
     .slice(0,12).map(tag=>({label:'#'+tag.name,value:tag.name}))
-  if (!tagError(s.tagInput) && !names.has(query) && !s.tags.some(t=>keyOf(t.name)===query)) {
-    const label=s.tagInput.split(splitTags).map(clean).filter(Boolean).join('、')
-    options.push({label:'添加「'+label+'」',value:s.tagInput})
+  if (!tagError(s.tagInput,s.locale) && !names.has(query) && !s.tags.some(t=>keyOf(t.name)===query)) {
+    const label=s.tagInput.split(splitTags).map(clean).filter(Boolean).join(m.separator)
+    options.push({label:formatMessage(m.add,{name:label}),value:s.tagInput})
   }
   useLayoutEffect(()=>setHighlight(-1),[s.tagInput,s.tagNames.length])
   function onKeyDown(e:KeyboardEvent<HTMLInputElement>) {
@@ -64,7 +68,7 @@ export function Tags({state:s}:{state:State}) {
   const chips=[
     ...s.tags.filter(t=>s.originalTags.includes(t.id)).map(t=>({...t,locked:true})),
     ...Object.entries(s.selectedTags).map(([id,name])=>({
-      id,name:s.tags.some(t=>t.id===id)?name:name+' · 已失效',locked:false
+      id,name:s.tags.some(t=>t.id===id)?name:formatMessage(m.expired,{name}),locked:false
     })),
     ...s.newTags.map(name=>({id:'',name,locked:false}))
   ]
@@ -73,10 +77,10 @@ export function Tags({state:s}:{state:State}) {
       if (e.target===e.currentTarget) document.getElementById('tags')?.focus()
     }}>
       {chips.map(({id,name,locked})=><button key={id || 'new-'+name} disabled={locked}
-        aria-label={(locked?'已关联 ':'移除标签 ') + name} onClick={()=>send(
+        aria-label={formatMessage(locked?m.locked:m.remove,{name})} onClick={()=>send(
           id ? {type:'toggle',field:'tag',value:id} : {type:'remove',field:'tag',value:name}
         )}>#{name}{locked?<LockKeyhole size={12}/>:<X size={13}/>}</button>)}
-      <input id="tags" aria-label="输入标签" autoComplete="off" placeholder="输入或粘贴标签"
+      <input id="tags" aria-label={m.enterTags} autoComplete="off" placeholder={m.tagsHint}
         aria-invalid={!!s.tagError} value={s.tagInput} onKeyDown={onKeyDown}
         onChange={e=>edit('tagInput',e.target.value)}
         onPaste={e=>{
@@ -87,7 +91,8 @@ export function Tags({state:s}:{state:State}) {
           send({type:'accept',value:value.slice(0,selectionStart??0)+pasted+value.slice(selectionEnd??0)})
         }}/>
     </div>
-    <div className="suggestions">
+    <div className="suggestions" role="group" aria-label={formatMessage(
+      plural(s.locale,options.length,m.suggestion,m.suggestions),{count:options.length})}>
       {options.map(({label,value},i)=><button id={'suggest-'+i} key={label} aria-pressed={highlight===i}
         onMouseDown={e=>e.preventDefault()} onClick={()=>send({type:'accept',value})}>{label}</button>)}
     </div>

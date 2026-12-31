@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildDesktop, env } from './host.mjs'
+import { buildDesktop, env } from '../host.mjs'
 
-const root = fileURLToPath(new URL('../',import.meta.url))
+const root = fileURLToPath(new URL('../../',import.meta.url))
 const sdk = env.DOTNET_ROOT_X64
 const desktop = join(root,'apps','desktop-app')
 const host = join(root,'apps','host')
@@ -19,12 +19,10 @@ function restore(project) {
 
 function includeNotices(out) {
   for (const file of ['LICENSE','PRIVACY.md','THIRD_PARTY.md',
-    'licenses/Apache-2.0.txt','licenses/Microsoft.Data.Sqlite.MIT.txt'])
+    'licenses/Apache-2.0.txt','licenses/Microsoft.Data.Sqlite.MIT.txt',
+    'licenses/Geist-LICENSE.txt','licenses/Lucide-LICENSE.txt','licenses/tabler-license.txt'])
     cpSync(join(root,file),join(out,file))
   const notices = join(out,'licenses')
-  for (const file of ['Geist-LICENSE.txt','Lucide-LICENSE.txt'])
-    cpSync(join(root,'apps','browser-extension',file),join(notices,file))
-  cpSync(join(root,'packages','design','tabler-license.txt'),join(notices,'tabler-license.txt'))
   cpSync(join(root,'node_modules','tailwindcss','LICENSE'),join(notices,'Tailwind-LICENSE.txt'))
   const lock = JSON.parse(readFileSync(join(desktop,'packages.lock.json'),'utf8'))
   const version = lock.dependencies['net10.0-windows7.0']['Microsoft.Web.WebView2'].resolved
@@ -79,18 +77,23 @@ function assemble(out,update = false) {
 
   includeNotices(out)
   writeFileSync(join(out,'readme.txt'),[
-    'foltide · Windows x64 便携目录',
-    'Copyright (c) 2026 wuyueea · GPL-3.0-only · 不提供担保。详见 LICENSE 和 PRIVACY.md。',
-    '对应源码 https://github.com/wuyueea/foltide/tree/v0.1.0',
-    '运行前请阅读 THIRD_PARTY.md 及 runtime/LICENSE.txt。仅在同意适用的第三方条款时使用或再分发这些组件。',
-    '保留整个目录，双击 foltide.exe 打开。关闭浏览器后仍常驻托盘，右击托盘可快捷收藏或退出。',
-    '快捷收藏需要 Microsoft Edge WebView2 Evergreen 运行时。请保留 quick 目录和 WebView2 组件。',
-    '启动前请确认数据目录。已有库请先独立备份。',
-    '  1. 显式 --data-dir "<路径>" 优先；',
-    '  2. 若程序同级目录存在 data\\ 目录或 portable 标记文件，则使用 <程序目录>\\data。',
-    '  3. 其余情况默认使用 %LOCALAPPDATA%\\foltide\\data。',
-    'PowerShell 版本校验：.\\foltide.exe --version | Out-Host',
-    '隔离联测：foltide.exe --data-dir "<独立绝对路径>" --no-os-integration --control-stdio（使用重定向标准流）。',
+    'Foltide · Windows x64 Portable / 便携版',
+    'Copyright (c) 2026 wuyueea · GPL-3.0-only · No warranty. See LICENSE and PRIVACY.md.',
+    'Source / 源码: https://github.com/wuyueea/foltide',
+    '',
+    '[中文]',
+    '- 运行前请阅读 THIRD_PARTY.md 与 runtime/LICENSE.txt，确认同意适用的第三方条款。',
+    '- 保留整个目录结构，双击 foltide.exe 启动；关闭浏览器后仍在托盘运行，右击托盘可快捷收藏或退出。',
+    '- 快捷收藏窗需要系统已安装 Microsoft Edge WebView2 Evergreen 运行时。',
+    '- 数据位置优先级：1) 命令行 --data-dir "<路径>"；2) 同级已有 data\\ 目录或 portable 标记文件；3) 默认 %LOCALAPPDATA%\\foltide\\data。',
+    '- 版本校验（PowerShell）：.\\foltide.exe --version | Out-Host',
+    '',
+    '[English]',
+    '- Read THIRD_PARTY.md and runtime/LICENSE.txt before use or redistribution.',
+    '- Keep all files in this folder intact and double-click foltide.exe to start. Foltide stays in the system tray after you close the browser.',
+    '- Quick Collect requires the Microsoft Edge WebView2 Evergreen Runtime.',
+    '- Data folder priority: 1) --data-dir "<path>"; 2) sibling data\\ folder or portable marker file; 3) %LOCALAPPDATA%\\foltide\\data.',
+    '- Version check (PowerShell): .\\foltide.exe --version | Out-Host',
   ].join('\r\n'))
   console.log('便携目录',out)
 }
@@ -100,4 +103,4 @@ if (args.length===1 && args[0]==='--build') {
   buildDesktop()
 } else if ((args.length===2 || (args.length===3 && args[2]==='--update')) && args[0]==='--out' && args[1]) {
   assemble(resolve(args[1]),args[2]==='--update')
-} else throw Error('请显式指定输出目录，严禁无参覆写默认目录。用法：node tools/standalone.mjs --out <目录> [--update] | --build')
+} else throw Error('请显式指定输出目录，严禁无参覆写默认目录。用法：node tools/release/portable.mjs --out <目录> [--update] | --build')

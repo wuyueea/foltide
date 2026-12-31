@@ -12,7 +12,7 @@ main:has(.bin-bar) .tools.batch h1 { font-size:14px; font-weight:560; color:var(
 main:has(.bin-bar) .tools .choose-many { margin-left:auto; font-weight:520; height:var(--control) }
 main:has(.bin-bar) .tools .view-options .choice { height:var(--control); width:29px }
 .tools .plain.clear-bin {
-  color:var(--muted-foreground); margin-right:-7px; padding-inline:9px;
+  color:var(--muted-foreground); padding-inline:9px 2px;
   font-size:13px; font-weight:520;
 }
 .tools .clear-bin:enabled:hover { color:var(--destructive) }
@@ -128,14 +128,14 @@ main:has(.bin-bar) .tools .view-options .choice { height:var(--control); width:2
 @container recycle (max-width:550px) {
   .workspace .bin-list.rows { padding-inline:5px }
   .bin-list .bin-row.resource,.bin-list .bin-row.recycle-object {
-    --tail:82px; --spacing:8px; --lead:16px 26px; padding-inline:7px;
+    --tail:minmax(82px,max-content); --spacing:8px; --lead:16px 26px; padding-inline:7px;
   }
   .bin-row time { flex-direction:column; align-items:start; gap:0; font-size:11.5px; line-height:1.3 }
   .bin-row time>span:first-child:not(:only-child) { font-size:11px }
-  .tools .clear-bin::before,.tools .result-count,.tools .view-options [aria-label="详情栏"] { display:none }
+  .tools .clear-bin::before,.tools .result-count,.tools .view-options [data-toggle-detail] { display:none }
   .workspace main:has(.bin-bar) .tools { height:47px; margin-inline:12px; gap:3px }
   main:has(.bin-bar) .tools.browse-tools h1 { font-size:17px; }
-  .tools .plain.clear-bin { margin-right:-4px; padding-inline:4px; }
+  .tools .plain.clear-bin { padding-inline:4px 0; }
   .bin-bar { margin-inline:12px; }
   .bin-tabs { gap:12px; }
   .bin-tabs button { gap:4px; }
@@ -143,11 +143,12 @@ main:has(.bin-bar) .tools .view-options .choice { height:var(--control); width:2
   .bin-clean .plain { font-size:12px; padding-inline:4px; }
 }
 @container recycle (max-width:448px) {
-  .bin-clean { width:100%; justify-content:space-between; padding-block:3px; border-top:1px solid var(--divider); }
+  .bin-clean { width:100%; flex-wrap:wrap; justify-content:space-between; padding-block:3px; border-top:1px solid var(--divider); }
   .bin-clean>.recycle-policy span { display:inline; }
-  .bin-tabs { gap:22px; }
+  .bin-tabs { gap:clamp(6px,6cqw,22px); flex-wrap:wrap; }
 }
 @container recycle (max-width:355px) {
+  .bin-clean>.recycle-policy span { display:none; }
   .tools.browse-tools .view-options { display:none }
   main:has(.bin-bar) .tools.batch h1 { font-size:12px; }
 }

@@ -1,3 +1,5 @@
+import type {Locale} from '../../packages/ui/i18n'
+import {messages} from './messages'
 import type {CaptureForm} from './CaptureDetails'
 import type {Confirmation, Relations} from './organization'
 import {normalize} from '../../packages/ui/collectionIcons'
@@ -10,7 +12,8 @@ export type Reconciled = {links?:Links,removed:string[]}
 
 // Only inspect editable choices against verified list data. Never rebase a
 // choice on a new endpoint or edge version, or mutate a receipt check.
-export function removeUnavailable(id:string,links:Links,known:Relations,current:Relations,prior?:Reconciled):Reconciled|undefined {
+export function removeUnavailable(id:string,links:Links,known:Relations,current:Relations,prior?:Reconciled,locale:Locale='zh-CN'):Reconciled|undefined {
+  const m=messages(locale)
   const source = prior ? prior.links : links
   if (!source) return prior
   const edge = (key:string)=>current.versions.get(JSON.stringify([id,key])) ?? 0
@@ -19,32 +22,33 @@ export function removeUnavailable(id:string,links:Links,known:Relations,current:
     const group = current.collections.find(group=>group.id===link.id)
     if (group?.version===link.version && edge(link.id)===link.edge) return true
     const name = known.collections.find(group=>group.id===link.id)?.name
-    removed.push((name ? '集合「'+name+'」' : '原集合')+(group ? '已变化' : '不可用'))
+    removed.push((name ? m.fmt(m.namedCollection,{name}) : m.priorGroup)+(group ? m.changed : m.unavailable))
     return false
   })
   const tags = source.tags.filter(link=>{
     if (!link.version) return true
     const tag = current.tags.find(tag=>tag.id===link.id)
     if (tag?.version===link.version && tag.name===link.name && edge('tag:'+link.id)===link.edge) return true
-    removed.push('标签「'+link.name+'」'+(tag ? '已变化' : '不可用'))
+    removed.push(m.fmt(m.namedTag,{name:link.name})+(tag ? m.changed : m.unavailable))
     return false
   })
   let inbox = source.inbox
   if (inbox && inbox.edge!==edge('inbox')) {
-    removed.push('收集箱已变化')
+    removed.push(m.inboxChanged)
     inbox = undefined
   }
   if (!removed.length) return
   return {removed,links:collections.length || tags.length || inbox ? {collections,tags,inbox} : undefined}
 }
 
-export function tagConflict(links:Links|undefined,relations:Relations) {
+export function tagConflict(links:Links|undefined,relations:Relations,locale:Locale='zh-CN') {
+  const m=messages(locale)
   if (!links?.tags.length) return
   const names = new Set<string>()
   for (const tag of links.tags) {
     const key = normalize(tag.name)
     if (names.has(key) || !tag.version && relations.tags.some(item=>normalize(item.name)===key))
-      return '标签「'+tag.name+'」已存在，请移除新标签或重新选择已有标签'
+      return m.fmt(m.existingTag,{name:tag.name})
     names.add(key)
   }
 }

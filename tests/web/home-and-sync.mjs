@@ -22,7 +22,7 @@ function client(host) {
     assert.equal(response.status,200,path)
     return response.json()
   }
-  return {send,post,async connect(){ token = (await post('session')).token }}
+  return {send,post,async connect(){ token = (await post('session')).token; return token }}
 }
 
 test('F1-B · 偏好只接受同源授权 JSON 和完整白名单，损坏时只读回退',async t=>{
@@ -41,10 +41,12 @@ test('F1-B · 偏好只接受同源授权 JSON 和完整白名单，损坏时只
     assert.equal((await send(path,{...body,extra:true})).status,400)
     assert.equal((await send(path,{...body,extra:'x'.repeat(65536)})).status,413)
   }
-  assert.deepEqual(await post('preferences'),defaults)
-  await assert.rejects(readFile(file),{code:'ENOENT'})
-  const dark = {...defaults,theme:'dark'}
-  await post('save-preferences',dark)
+  const initial = {...defaults,defaultsVersion:2,siteIconProxy:'direct'}
+  assert.deepEqual(await post('preferences'),initial)
+  assert.deepEqual(JSON.parse(await readFile(file,'utf8')),initial)
+  assert.equal((await post('desktop/port-info')).configuredPort,12345)
+  const dark = {...initial,theme:'dark'}
+  await post('save-preferences',{...defaults,theme:'dark'})
   for (const field of Object.keys(defaults))
     assert.equal((await send('save-preferences',{...defaults,[field]:'unknown'})).status,400)
   for (const body of [{},null,{...defaults,Theme:'dark'}])
@@ -63,9 +65,11 @@ test('F1-B · 偏好只接受同源授权 JSON 和完整白名单，损坏时只
   assert.deepEqual(JSON.parse(await readFile(file,'utf8')),defaults)
 })
 
-async function open(t,id,icons={}) {
-  const host = await startHost(id)
-  t.after(()=>host.stop())
+async function open(t,id,{host,token,icons={}}={}) {
+  if (!host) {
+    host = await startHost(id)
+    t.after(()=>host.stop())
+  }
   const browser = await openLibrary(host,true,async page=>{
     await page.emulateMedia({colorScheme:'light'})
     // Synthetic local cache hits only, with no website requests.
@@ -78,11 +82,16 @@ async function open(t,id,icons={}) {
       ctx.fillStyle = '#fff'
       ctx.fill(new Path2D('M12 46L31 10L31 46ZM35 46V21L52 46ZM10 50H54L48 55H16Z'))
       const result = {'atlas.example':canvas.toDataURL()}
-      for (const [host,[size,color]] of Object.entries(icons)) {
+      for (const [host,[size,color,shape]] of Object.entries(icons)) {
         canvas.width = canvas.height = size
         ctx.scale(size/64,size/64)
         ctx.fillStyle = color
-        ctx.fill(new Path2D('M8 46L29 4V46ZM35 46V15L56 46ZM4 50H60L52 60H12Z'))
+        if (shape==='square') ctx.fillRect(0,0,64,64)
+        else if (shape==='rounded') {
+          ctx.beginPath()
+          ctx.roundRect(0,0,64,64,6)
+          ctx.fill()
+        } else ctx.fill(new Path2D('M8 46L29 4V46ZM35 46V15L56 46ZM4 50H60L52 60H12Z'))
         result[host] = canvas.toDataURL()
       }
       return result
@@ -98,7 +107,7 @@ async function open(t,id,icons={}) {
       if (url.hostname.endsWith('.example')) return route.fulfill({contentType:'text/plain',body:'Foltide navigation'})
       return route.abort()
     })
-  })
+  },{token})
   t.after(browser.close)
   browser.page.setDefaultTimeout(6500)
   return {...browser,host,id}
@@ -107,27 +116,28 @@ async function open(t,id,icons={}) {
 async function library(t,preferences) {
   const id = uuid()
   const seed = await startHost(id,true)
+  t.after(()=>seed.stop())
   const {post,connect} = client(seed)
   const items = []
-  try {
-    await connect()
-    if (preferences) await post('save-preferences',preferences)
-    for (const title of ['潮汐表','航海图','观测站']) {
-      const url = 'https://'+['harbor','atlas','harbor'][items.length]+'.example/port/%E6%B5%B7%2Fmap?map=1&zoom=2#'+items.length
-      const {item} = await post('save',{op:uuid(),url})
-      await post('edit',{op:uuid(),id:item.id,versions:{title:1,sourceName:1},values:{title,sourceName:'海岸周刊'}})
-      items.push(item)
-    }
-    const {collection} = await post('organize',{op:uuid(),kind:'create',name:'港口',icon:'Folder',color:'blue'})
-    const {tag} = await post('organize',{op:uuid(),kind:'create-tag',name:'气象'})
-    const [old,map,station] = items.map(item=>item.id)
-    for (const intent of [{kind:'add',collectionId:collection.id,resourceIds:[old,map]},
-      {kind:'tag',tagId:tag.id,resourceIds:[old]},{kind:'pin',resourceIds:[old,station,map]}]) {
-      const {preview} = await post('preview-organize',intent)
-      await post('organize',{...intent,preview,op:uuid()})
-    }
-  } finally { await seed.stop() }
-  const first = await open(t,id)
+  const token = await connect()
+  if (preferences) await post('save-preferences',preferences)
+  for (const title of ['潮汐表','航海图','观测站']) {
+    const url = 'https://'+['harbor','atlas','harbor'][items.length]+'.example/port/%E6%B5%B7%2Fmap?map=1&zoom=2#'+items.length
+    const {item} = await post('save',{op:uuid(),url})
+    await post('edit',{op:uuid(),id:item.id,versions:{title:1,sourceName:1},values:{title,sourceName:'海岸周刊'}})
+    items.push(item)
+  }
+  const {collection} = await post('organize',{op:uuid(),kind:'create',name:'港口',icon:'Folder',color:'blue'})
+  const {tag} = await post('organize',{op:uuid(),kind:'create-tag',name:'气象'})
+  const [old,map,station] = items.map(item=>item.id)
+  for (const intent of [{kind:'add',collectionId:collection.id,resourceIds:[old,map]},
+    {kind:'tag',tagId:tag.id,resourceIds:[old]},{kind:'pin',resourceIds:[old,station,map]}]) {
+    const {preview} = await post('preview-organize',intent)
+    await post('organize',{...intent,preview,op:uuid()})
+  }
+  // Exercise legacy preferences on a cold host before editing them.
+  if (preferences) await seed.stop()
+  const first = await open(t,id,preferences ? undefined : {host:seed,token})
   await button(first.page,'查看 潮汐表').waitFor()
   assert.equal(await button(first.page,'全部资源').getAttribute('aria-pressed'),'true')
   return {...first,items}
@@ -188,63 +198,94 @@ async function shot(page,name) {
   return scene.src
 }
 
-test('B3 · 站标在列表、详情与首页按主题补底，低清图最多放大四分之一',async t=>{
+test('B3 / R2-4 · 站标按主题补底或描边，列表、详情与首页低清图最多放大四分之一',async t=>{
   const icons = {
     'small.example':[16,'#008c80'], 'medium.example':[32,'#008c80'],
     'large.example':[48,'#008c80'], 'hd.example':[128,'#008c80'],
     'ink.example':[128,'#171717'], 'snow.example':[128,'#ffffff'],
-    'pen.example':[16,'#171717'],
+    'pen.example':[16,'#171717'], 'round.example':[128,'#171717','rounded'],
+    'coal.example':[128,'#171717','square'], 'milk.example':[128,'#fff','square'],
+    'mini.example':[16,'#171717','square'],
   }
   const id = uuid()
   const seed = await startHost(id,true)
+  t.after(()=>seed.stop())
   const {post,connect} = client(seed)
-  try {
-    await connect()
-    const resourceIds = []
-    for (const host of Object.keys(icons)) {
-      const {item} = await post('save',{op:uuid(),url:'https://'+host+'/'})
-      resourceIds.push(item.id)
-    }
-    const {collection} = await post('organize',{op:uuid(),kind:'create',name:'帆船',icon:'Folder',color:'blue'})
-    for (const intent of [{kind:'add',collectionId:collection.id,resourceIds},{kind:'pin',resourceIds}]) {
-      const {preview} = await post('preview-organize',intent)
-      await post('organize',{...intent,preview,op:uuid()})
-    }
-  } finally { await seed.stop() }
-  const {page,host} = await open(t,id,icons)
+  const token = await connect()
+  const resourceIds = []
+  for (const host of Object.keys(icons)) {
+    const {item} = await post('save',{op:uuid(),url:'https://'+host+'/'})
+    resourceIds.push(item.id)
+  }
+  const {collection} = await post('organize',{op:uuid(),kind:'create',name:'帆船',icon:'Folder',color:'blue'})
+  for (const intent of [{kind:'add',collectionId:collection.id,resourceIds},{kind:'pin',resourceIds}]) {
+    const {preview} = await post('preview-organize',intent)
+    await post('organize',{...intent,preview,op:uuid()})
+  }
+  const {page,host} = await open(t,id,{host:seed,token,icons})
   const errors = []
   page.on('pageerror',error=>errors.push(error.message))
   page.on('console',msg=>{ if (['error','warning'].includes(msg.type())) errors.push(msg.text()) })
   const row = name=>page.locator('main .resource').filter({has:page.locator('a[href="https://'+name+'.example/"]')})
   const tile = name=>page.locator('.home-grid a[href="https://'+name+'.example/"]')
+  const quick = name=>page.locator('.quick-collections a[href="https://'+name+'.example/"]')
   async function measure(scope) {
+    await scope.scrollIntoViewIfNeeded()
     const picture = scope.locator('.site-picture[data-low-res]')
     await picture.waitFor()
-    return picture.evaluate(el=>{
+    return picture.evaluate(async el=>{
+      // A fractional hover translation can perturb DOMRect during the narrow-window resize.
+      await Promise.allSettled(el.getAnimations().filter(a=>a.transitionProperty==='transform').map(a=>a.finished))
       const img = el.querySelector('img')
       const style = getComputedStyle(el)
       const box = el.getBoundingClientRect(), image = img.getBoundingClientRect()
       const centered = Math.abs(box.x+box.width/2-image.x-image.width/2)<.1 &&
         Math.abs(box.y+box.height/2-image.y-image.height/2)<.1
+      const base = getComputedStyle(el,'::before'), frame = getComputedStyle(el,'::after')
       return {size:[box.width,box.height,image.width,image.height],centered,
-        background:style.backgroundColor,border:getComputedStyle(el,'::before').borderStyle,padding:style.padding}
+        clipped:style.overflow==='hidden' && parseFloat(style.borderRadius)>0,
+        full:el.dataset.fullBleed,stroke:frame.boxShadow,
+        overlay:frame.content!=='none' && frame.position==='absolute' && frame.inset==='0px' &&
+          frame.width===style.width && frame.height===style.height &&
+          frame.borderRadius===style.borderRadius && frame.pointerEvents==='none',
+        background:style.backgroundColor,padding:style.padding,
+        border:base.content!=='none' && parseFloat(base.borderWidth)>0 ? base.borderStyle : 'none'}
     })
   }
   function check(mark,slot,side) {
     assert.deepEqual(mark.size,[slot,slot,side,side])
     assert.ok(mark.centered)
+    assert.ok(mark.clipped)
   }
   const none = 'rgba(0, 0, 0, 0)'
+  async function framing(scope,slot,theme) {
+    for (const [name,full,mode] of [['ink',false,'dark'],['snow',false,'light'],['round',false,'dark'],
+      ['coal',true,'dark'],['milk',true,'light'],['mini',true,'dark']]) {
+      const mark = await measure(scope(name))
+      const padding = !full && theme===mode ? (slot===60 ? 6 : 2) : 0
+      check(mark,slot,name==='mini' ? Math.min(20,slot) : slot-2*padding)
+      assert.equal(mark.full,String(full),name)
+      assert.equal(mark.padding,padding+'px',name)
+      assert.equal(mark.background!==none,!!padding,name)
+      if (full && theme===mode) {
+        assert.ok(mark.overlay,name)
+        assert.match(mark.stroke,/0px 0px 0px 1px inset/,name)
+      } else assert.equal(mark.stroke,'none',name)
+      if (full) assert.equal(mark.border,'none',name)
+    }
+  }
   const small = await measure(row('small'))
   assert.equal(page.url(),host.origin+'/')
   assert.match(await page.title(),/Foltide/)
   const snow = await measure(row('snow'))
   const color = await measure(row('hd'))
+  await framing(row,28,'light')
   await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
   await page.locator('html[data-mode=dark]').waitFor()
   const ink = await measure(row('ink'))
   const bright = await measure(row('snow'))
   const colored = await measure(row('hd'))
+  await framing(row,28,'dark')
   if (process.env.HOME_EVIDENCE) await page.screenshot({
     path:join(process.env.HOME_EVIDENCE,'icons-library.png'),scale:'css',animations:'disabled',
   })
@@ -271,7 +312,13 @@ test('B3 · 站标在列表、详情与首页按主题补底，低清图最多�
   check(await measure(tile('large')),60,60)
   await button(page,'快捷集合').click()
   await button(page,'帆船').click()
-  check(await measure(page.locator('.quick-collections a[href="https://small.example/"]')),17,17)
+  check(await measure(quick('small')),17,17)
+  for (const mode of ['dark','light']) {
+    await page.emulateMedia({colorScheme:mode,reducedMotion:'reduce'})
+    await page.locator('html[data-mode='+mode+']').waitFor()
+    await framing(tile,60,mode)
+    await framing(quick,17,mode)
+  }
   await page.getByRole('searchbox').fill('small')
   check(await measure(page.locator('.home-matches')),30,20)
   await page.getByRole('searchbox').press('Escape')
@@ -290,7 +337,11 @@ test('B3 · 站标在列表、详情与首页按主题补底，低清图最多�
   await button(page,'资源库').click()
   await button(page,'紧凑').click()
   check(await measure(row('small')),20,20)
-  await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'})
+  for (const mode of ['dark','light']) {
+    await page.emulateMedia({colorScheme:mode,reducedMotion:'reduce'})
+    await page.locator('html[data-mode='+mode+']').waitFor()
+    await framing(row,20,mode)
+  }
   await row('small').locator('.view').press('Shift+F10')
   check(await measure(page.locator('.u1-title')),20,20)
   await page.keyboard.press('Escape')
@@ -452,6 +503,7 @@ test('F1-B · 独立设置即时应用，返回原范围，重启保留首页顺
   await assert.rejects(fetch(first.host.origin))
   const next = await open(t,first.id)
   assert.notEqual(first.profile,next.profile)
+  assert.notEqual(first.context,next.context)
   const fresh = next.page
   await button(fresh,'快捷集合').waitFor()
   assert.equal(await fresh.locator('.top,.sidebar').count(),0)
@@ -534,6 +586,7 @@ async function liveLibrary(t, png) {
     }).observe(document.body,{childList:true,subtree:true})
   })
   const web = client({...host,ticket:authorization.slice('Bearer '.length)})
+  if (png) await web.post('save-preferences',{...defaults,siteIconProxy:'system'})
   const {code} = await web.post('extension/pairing-code')
   const origin = 'chrome-extension://'+'b'.repeat(32)
   const paired = await web.send('ext/pair',{code},{Origin:origin,Authorization:''})

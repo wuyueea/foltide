@@ -167,7 +167,7 @@ sealed partial class Library
     {
         if (apply ? !request.Confirm || string.IsNullOrWhiteSpace(request.Preview) :
             request.Confirm || request.Preview!=null)
-            return Results.BadRequest(new {error="请核对永久删除的预览和确认。"});
+            return Results.BadRequest(new {error="请核对永久删除的预览和确认。",errorCode="purge.invalid_confirmation"});
         var allTypes = request.ObjectType==null && request.TargetIds==null &&
             request.TargetVersions==null && request.OriginalIds==null;
         var valid = request.Mode switch {
@@ -180,7 +180,7 @@ sealed partial class Library
             "expired" => allTypes && request.RetentionDays is >= 1 and <= 3650,
             _ => false
         };
-        if (!valid) return Results.BadRequest(new {error="请核对清理目标和保留天数。"});
+        if (!valid) return Results.BadRequest(new {error="请核对清理目标和保留天数。",errorCode="purge.invalid_scope_or_retention"});
         lock (gate)
         {
             // Changing the preference may be previewed, but only the saved policy authorizes cleanup.

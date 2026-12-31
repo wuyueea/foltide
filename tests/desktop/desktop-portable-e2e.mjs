@@ -16,8 +16,23 @@ import { browserPort, dev } from '../../tools/host.mjs'
 const build = resolve('apps/desktop-app/bin/Debug/net10.0-windows')
 const sdk = join(dev,'tools','dotnet')
 const uuid = ()=>crypto.randomUUID()
+const trayLabels = {
+  'zh-CN':['打开资源库','打开首页','快捷收藏',null,'设置','退出 Foltide'],
+  en:['Open Library','Open Home','Quick Collect',null,'Settings','Exit Foltide'],
+}
+async function setLanguage(app,post,language) {
+  await post('save-preferences',{...await post('preferences'),language})
+  for (let i=0;i<100;i++) {
+    if ((await app.send('status')).preferences.language===language) {
+      assert.deepEqual((await app.send('tray')).items,trayLabels[language])
+      return
+    }
+    await delay(40)
+  }
+  assert.fail('未收到桌面语言变更通知 '+language)
+}
 const chrome = profile=>chromium.launchPersistentContext(profile,{
-  channel:'chrome',headless:true,chromiumSandbox:true,serviceWorkers:'block',
+  channel:'chrome',headless:true,chromiumSandbox:true,serviceWorkers:'block',locale:'zh-CN',
   viewport:{width:1280,height:631},deviceScaleFactor:1.5,
 })
 async function isolated(t,withBrowser=true) {
@@ -72,7 +87,7 @@ async function isolated(t,withBrowser=true) {
       await (await open(join(dir,'instance.lock'),'r+')).close()
     }}
   }
-  async function visit(app,view,launch) {
+  async function visit(app,view,launch,language='zh-CN') {
     const {url} = launch ?? await app.send('launch',{view})
     const {origin,hash} = new URL(url)
     const code = new URLSearchParams(hash.slice(1)).get('launch')
@@ -86,8 +101,9 @@ async function isolated(t,withBrowser=true) {
     assert.equal(target,view)
     assert.ok(page.url()===origin+'/','启动授权后应清除片段')
     if (view==='settings') await page.getByRole('heading',{name:launch ? '桌面与启动' : '外观与布局'}).waitFor()
-    else if (view==='home') await page.getByRole('button',{name:'快捷集合',exact:true}).waitFor()
-    else await page.getByRole('searchbox',{name:'在全部资源中搜索'}).waitFor()
+    else if (view==='home') await page.getByRole('button',{name:language==='en'?'Quick Collections':'快捷集合',exact:true}).waitFor()
+    else await page.getByRole('searchbox',{name:language==='en'?'Search in All Resources':'在全部资源中搜索'}).waitFor()
+    assert.equal(await page.locator('html').getAttribute('lang'),language)
     let generation = ''
     async function post(path,body={},status=200,key=token,headers={}) {
       if (path==='backup/restore' && status===200) {
@@ -114,7 +130,7 @@ test('桌面端口 · 保存校验、热切换、重开复用、占用回退与�
   const app = await start()
   const {post,origin} = await visit(app,'settings')
   const actualPort = Number(new URL(origin).port)
-  assert.ok(browserPort(actualPort) && actualPort!==42731)
+  assert.ok(browserPort(actualPort) && actualPort!==12345)
   for (const route of ['desktop/port-info','desktop-restart']) {
     await post(route,{},401,'wrong')
     await post(route,{},403,undefined,{Origin:'https://other.example'})
@@ -122,7 +138,9 @@ test('桌面端口 · 保存校验、热切换、重开复用、占用回退与�
     await post(route,{extra:'x'.repeat(65536)},413)
   }
   const info = await post('desktop/port-info')
-  assert.equal(info.configuredPort,42731)
+  assert.equal(info.configuredPort,12345)
+  assert.equal(info.defaultPort,12345)
+  assert.equal(info.ephemeral,true)
   assert.equal(info.actualPort,actualPort)
   assert.equal(info.portFallback,false)
   const initial = await post('preferences')
@@ -146,11 +164,11 @@ test('桌面端口 · 保存校验、热切换、重开复用、占用回退与�
     await listen(0)
     target = other.address().port
     await release()
-  } while (!browserPort(target) || target===42731)
+  } while (!browserPort(target) || target===12345)
   const button = (p,name)=>p.getByRole('button',{name,exact:true})
   await button(page,'桌面与启动').click()
   const field = page.getByLabel('本地服务端口',{exact:true})
-  assert.equal(await field.inputValue(),'42731')
+  assert.equal(await field.inputValue(),'12345')
   await page.getByText('当前运行端口：'+actualPort,{exact:true}).waitFor()
   assert.equal(await button(page,'立即重启切换').count(),0)
   for (const bad of ['6000','80','70000']) {
@@ -221,7 +239,7 @@ test('桌面端口 · 保存校验、热切换、重开复用、占用回退与�
   assert.equal(recovered.origin,fresh.origin)
   assert.equal((await recovered.post('desktop/port-info')).portFallback,false)
   await button(recovered.page,'恢复默认').click()
-  await recovered.page.getByText('端口已保存为 42731',{exact:true}).waitFor()
+  await recovered.page.getByText('端口已保存为 12345',{exact:true}).waitFor()
   assert.deepEqual(await recovered.post('preferences'),initial)
   await fallback.stop()
 })
@@ -335,6 +353,7 @@ test('F3-B · 独立实例、一次性授权、偏好同步、快捷窗、退出
   const other = await start(join(folder,'other'))
   await other.stop()
   const {post,origin} = await visit(app,'library')
+  await (await visit(app,'home')).page.close()
   for (const path of ['status','preferences','capture','launch-code'])
     await post('desktop/'+path,{},403)
   const {url} = await app.send('launch',{view:'settings'})
@@ -359,15 +378,20 @@ test('F3-B · 独立实例、一次性授权、偏好同步、快捷窗、退出
     else await page.getByText(name,{exact:true}).click()
     assert.equal((await saved).status(),200)
   }
+  // Exercise the Chinese navigation before a subsequent restore can reload
+  // the settings page with the explicitly selected English preference.
+  await page.getByRole('button',{name:'资源库',exact:true}).click()
+  await page.getByText('资源库为空',{exact:true}).waitFor()
   const prefs = {trayClick:'home',quickClipboard:false,quickHotkey:'Ctrl+Alt+F',launchAtLogin:true,
-    startView:'library',theme:'dark',accent:'indigo'}
+    startView:'library',theme:'dark',accent:'indigo',defaultsVersion:2,language:'en'}
   // 靛蓝只作为旧版偏好读写，当前界面统一显示青绿。
-  const base = {...initial,theme:'dark',accent:'indigo'}
+  const base = {...initial,theme:'dark',accent:'indigo',language:'en'}
   assert.deepEqual(await post('save-preferences',base),{...base,...prefs})
   // The host notifies the STA over a separate pipe, independently of the web response.
   for (let i=0;i<80 && (await app.send('status')).preferences.accent!=='indigo';i++) await delay(40)
   assert.deepEqual((await app.send('status')).preferences,prefs)
   const unregistered=await app.send('tray')
+  assert.deepEqual(unregistered.items,trayLabels.en)
   assert.equal(unregistered.shortcut,'')
   assert.equal(unregistered.quickEnabled,true,'未注册热键时快捷收藏仍可用')
   const {zipBase64} = await post('backup/export',{includePreferences:true})
@@ -375,9 +399,7 @@ test('F3-B · 独立实例、一次性授权、偏好同步、快捷窗、退出
   await post('backup/restore',{zipBase64,restorePreferences:true})
   assert.equal((await post('preferences')).launchAtLogin,false,'还原偏好不能代替用户开启本机登录启动')
   await post('save-preferences',{...base,launchAtLogin:true})
-  await page.getByRole('button',{name:'资源库',exact:true}).click()
-  await page.getByText('资源库为空',{exact:true}).waitFor()
-  await visit(app,'home')
+  await visit(app,'home',undefined,prefs.language)
   const {collection} = await post('organize',{op:uuid(),kind:'create',name:'航海',icon:'Folder',color:'pine'})
   assert.equal((await app.send('show')).visible,true)
   const {collections} = await app.send('expand')
@@ -410,7 +432,16 @@ test('F3-B · 独立实例、一次性授权、偏好同步、快捷窗、退出
   await post('delete',{...command,op:uuid(),preview})
   const deleted=await key('Enter',{url:first})
   assert.equal(deleted.result.state,'deleted')
-  assert.equal(deleted.message,'该资源已在回收站。')
+  assert.equal(deleted.message,'This resource is in Trash.')
+  for (const language of ['zh-CN','en']) {
+    await setLanguage(app,post,language)
+    const draft=await app.send('inspect')
+    assert.equal(draft.locale,language)
+    assert.equal(draft.ui.lang,language)
+    assert.equal(draft.url,first)
+    assert.equal(draft.message,language==='en'?'This resource is in Trash.':'该资源已在回收站。')
+    assert.ok(draft.ui.text.includes(draft.message))
+  }
   await app.send('clear')
   assert.equal((await key('Esc',{url:'https://draft.example/'})).visible,false)
   assert.equal((await app.send('show')).url,'https://draft.example/')
@@ -428,7 +459,8 @@ test('F3-B · 独立实例、一次性授权、偏好同步、快捷窗、退出
   } finally { db.close() }
   const restarted = await start()
   assert.deepEqual((await restarted.send('status')).preferences,prefs)
-  const fresh = await visit(restarted,'library')
+  assert.deepEqual((await restarted.send('tray')).items,trayLabels.en)
+  const fresh = await visit(restarted,'library',undefined,prefs.language)
   await fresh.page.locator('main .resource a.name').filter({hasText:'sea.example/second'}).waitFor()
   const snapshot = await fresh.post('list',{organization:true})
   const fields=({id,url,title,note,version,sourceName,sourceUrl})=>({id,url,title,note,version,sourceName,sourceUrl})
@@ -463,6 +495,7 @@ test('P2 · 整库恢复后唤起隐藏草稿不写入，Enter 仅可保存未�
   const {start,visit} = await isolated(t)
   const app = await start()
   const {post} = await visit(app,'library')
+  await setLanguage(app,post,'zh-CN')
   const {collection} = await post('organize',{kind:'create',op:uuid(),name:'航线',icon:'Folder',color:'pine'})
   // Restore the very same collection ID so a stale selection cannot fail merely because it is missing.
   const {zipBase64} = await post('backup/export',{includePreferences:false})
@@ -526,10 +559,12 @@ test('P2 · 整库恢复后唤起隐藏草稿不写入，Enter 仅可保存未�
 })
 
 test('06 · 隔离托盘菜单、取消退出与隐藏草稿',{timeout:60000},async t=>{
-  const {start} = await isolated(t,false)
+  const {start,visit} = await isolated(t)
   const app = await start()
+  const {post}=await visit(app,'library')
+  await setLanguage(app,post,'zh-CN')
   const tray = await app.send('tray')
-  assert.deepEqual(tray.items,['打开资源库','打开首页','快捷收藏',null,'设置','退出 Foltide'])
+  assert.deepEqual(tray.items,trayLabels['zh-CN'])
   assert.equal(tray.shortcut,'')
   assert.equal(tray.quickEnabled,true)
   const draft = 'https://island.example/海边?q=1#浪'
@@ -537,19 +572,28 @@ test('06 · 隔离托盘菜单、取消退出与隐藏草稿',{timeout:60000},as
   await app.send('fill',{url:draft})
   await app.send('hide')
   assert.equal((await app.send('exit')).type,'draft-protected')
+  const dialog=(label,...args)=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-File',
+    fileURLToPath(new URL('./desktop-cancel.ps1',import.meta.url)),String(app.pid),label,...args],
+    {windowsHide:true,timeout:30000})
   await app.send('tray',{action:'open'})
   const prompt = app.send('tray',{action:'exit'})
-  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-File',
-    fileURLToPath(new URL('./desktop-cancel.ps1',import.meta.url)),String(app.pid),'取消'],
-    {windowsHide:true,timeout:30000})
+  // The modal loop must process notifications without another stdio command.
+  const current = await post('preferences')
+  dialog('取消','-InspectOnly')
+  await post('save-preferences',{...current,language:'en'})
+  dialog('Cancel','-InspectOnly')
+  await post('save-preferences',current)
+  dialog('取消')
   await prompt
   let focus
-  for(let i=0;i<30 && !focus;i++){
+  for(let i=0;i<30 && focus!=='exit';i++){
     await delay(50)
     focus=(await app.send('tray')).focus
   }
   assert.equal(focus,'exit')
+  await setLanguage(app,post,'en')
   const restored = await app.send('show')
+  assert.equal(restored.ui.lang,'en')
   assert.equal(restored.url,draft)
   assert.equal(restored.focus,'url')
   await app.stop(true)
@@ -659,6 +703,7 @@ test('R3 · 集合独立滚动、低窗单列、新建跨列、锁定与同名�
   const {start,visit}=await isolated(t)
   const app=await start()
   const {post}=await visit(app,'library')
+  await setLanguage(app,post,'zh-CN')
   const shot=async name=>{
     if (!process.env.FOLTIDE_R3_EVIDENCE) return
     const {png}=await app.send('capture')
@@ -743,9 +788,13 @@ test('R3 · 集合独立滚动、低窗单列、新建跨列、锁定与同名�
 test('W1 · 模拟缺失 WebView2 时仍能使用托盘和主页面',async t=>{
   const {start,visit}=await isolated(t)
   const app=await start(undefined,undefined,{missingRuntime:true})
+  const {post}=await visit(app,'library')
+  await setLanguage(app,post,'zh-CN')
   await assert.rejects(app.send('show'),/请安装 Evergreen 运行时/)
   assert.equal((await app.send('tray')).quickEnabled,true)
-  const {post}=await visit(app,'library')
+  await setLanguage(app,post,'en')
+  await assert.rejects(app.send('show'),/install.*Evergreen/i)
+  await visit(app,'library',undefined,'en')
   assert.deepEqual(await post('list'),[])
   await app.stop()
 })
@@ -762,9 +811,13 @@ test('F3-B · 便携目录自带运行时和网页，脱离源码与开发环境
   const version = project.match(/<Version>(\d+\.\d+\.\d+)<\/Version>/)[1]
   const hostProject = await readFile('apps/host/Foltide.Host.csproj','utf8')
   assert.ok(hostProject.includes(`<Version>${version}</Version>`), '宿主与桌面版本应一致')
+  const manifest = JSON.parse(await readFile('apps/browser-extension/manifest.json','utf8'))
+  assert.equal(manifest.version, version, 'Chrome 扩展与桌面版本应一致')
+  const settingsMsg = await readFile('apps/web/settingsMessages.ts','utf8')
+  assert.ok(settingsMsg.includes(`'版本 ${version}'`) && settingsMsg.includes(`'Version ${version}'`), '主页面关于版本应与桌面一致')
   async function assemble(...args) {
-    console.log('node tools/standalone.mjs --out',out,...args)
-    execFileSync(process.execPath,['tools/standalone.mjs','--out',out,...args],{stdio:'inherit',windowsHide:true})
+    console.log('node tools/release/portable.mjs --out',out,...args)
+    execFileSync(process.execPath,['tools/release/portable.mjs','--out',out,...args],{stdio:'inherit',windowsHide:true})
     const required = ['foltide.exe','foltide.dll','Foltide.Host.dll','web/index.html','runtime/dotnet.exe','readme.txt',
       'LICENSE','PRIVACY.md','THIRD_PARTY.md','web/.vite/license.md','quick/.vite/license.md',
       'runtime/LICENSE.txt','runtime/ThirdPartyNotices.txt','licenses/WebView2-LICENSE.txt',
@@ -814,7 +867,7 @@ test('F3-B · 便携目录自带运行时和网页，脱离源码与开发环境
   assert.equal(result.changed,1)
   const {page,post} = await visit(app,'library')
   await page.locator('main .resource a.name').filter({hasText:'portable.example'}).waitFor()
-  const prefs = await post('save-preferences',{...await post('preferences'),theme:'dark',density:'compact'})
+  const prefs = await post('save-preferences',{...await post('preferences'),theme:'dark',density:'compact',language:'zh-CN'})
   const items = await post('list')
   assert.equal(items.length,1)
   assert.equal(items[0].id,result.item.id)

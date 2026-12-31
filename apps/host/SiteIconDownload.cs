@@ -159,7 +159,7 @@ sealed class SiteIconDownload
         var system = mode()==SiteIconProxyMode.System;
         var favicon = new Uri(page,"/favicon.ico");
         var best = await Request(favicon,system,ReadIcon,token);
-        if (best is { ShortSide: >=64 }) return best.Value.Bytes;
+        if (best is { IsHighResolutionPng:true }) return best.Value.Bytes;
 
         var root = new Uri(page,"/");
         var head = await Request(root,system,ReadHead,token);
@@ -167,13 +167,13 @@ sealed class SiteIconDownload
         int remaining = RequestLimit-2; // favicon and root each consume a slot, even on failure.
         foreach (var candidate in candidates)
         {
-            if (candidate.Small && candidate.Area<=(best?.Area ?? 0)) continue;
+            if (candidate.Small && best is { } found &&
+                (found.ShortSide>=64 || found.IsPng && candidate.Area<=found.Area)) continue;
             if (remaining--==0) break;
             var icon = await Request(candidate.Uri,system,ReadIcon,token);
-            if (icon is { } next && (best is not { } current || next.Area>current.Area ||
-                next.Area==current.Area && next.ShortSide>current.ShortSide))
+            if (icon is { } next && (best is not { } current || next.BetterThan(current)))
                 best = next;
-            if (best is { ShortSide: >=64 }) break;
+            if (best is { IsHighResolutionPng:true }) break;
         }
         token.ThrowIfCancellationRequested();
         return best?.Bytes ?? throw new InvalidDataException();
@@ -384,7 +384,7 @@ static class SiteIconHead
         {
             int x = size.IndexOf('x');
             if (x<=0 || !Dimension(size.AsSpan(0,x),out int w) || !Dimension(size.AsSpan(x+1),out int h)) continue;
-            if (Math.Max(w,h)>256) oversized = true;
+            if (Math.Max(w,h)>SiteIconPng.MaxPngSide) oversized = true;
             else if (Math.Min(w,h)>=64) large = Math.Max(large,w*h);
             else small = Math.Max(small,w*h);
         }

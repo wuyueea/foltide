@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { join } from 'node:path'
-import { readFile } from 'node:fs/promises'
-import { startHost } from '../../tools/host.mjs'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { dev, startHost } from '../../tools/host.mjs'
 import { openLibrary } from '../../tools/browser.mjs'
 
 const button = (page,name)=>page.getByRole('button',{name,exact:true})
 const nav = page=>page.getByRole('navigation',{name:'主导航'})
-async function settings(t,id) {
+async function settings(t,id,english=false) {
   const library = id ?? crypto.randomUUID()
   const host = await startHost(library,!id)
   t.after(()=>host.stop())
+  return openSettings(t,host,library,undefined,english)
+}
+async function openSettings(t,host,library,token,english=false) {
   const {page,close} = await openLibrary(host,true,async page=>{
     await page.emulateMedia({colorScheme:'light'})
     await page.context().route('**/*',route=>new URL(route.request().url()).origin===host.origin
@@ -18,13 +21,13 @@ async function settings(t,id) {
     await page.addInitScript(()=>{
       Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copied=value}}})
     })
-  })
+  },{token})
   t.after(close)
   page.setDefaultTimeout(10000)
   const errors = []
   page.on('pageerror',e=>errors.push(e.message))
   t.after(()=>assert.deepEqual(errors,[]))
-  await button(page,'设置').click()
+  await button(page,english?'Settings':'设置').click()
   return {page,host,library,close}
 }
 async function shot(page,name) {
@@ -74,6 +77,7 @@ test('设置 · 双入口、键盘分区、离线复制与本机偏好回显',as
   await button(page,'桌面与启动').click()
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
+  await page.getByText('版本 0.2.0',{exact:false}).waitFor()
   await page.getByText('开源组件许可',{exact:true}).click()
   for (const name of ['@dnd-kit/core','@dnd-kit/utilities','@formkit/auto-animate']) {
     const entry=page.getByText(name+' · MIT',{exact:true})
@@ -92,7 +96,121 @@ test('设置 · 双入口、键盘分区、离线复制与本机偏好回显',as
   await page.getByRole('searchbox',{name:'在全部资源中搜索'}).waitFor()
 })
 
-test('设置 · 站标获取网络默认跟随系统，键盘切换仅直连，重启后读回并切回系统',async t=>{
+test('B6b 设置 · 存储异常、未配对残留队列和同库待同步均不能直接重连',async t=>{
+  const {page} = await settings(t)
+  await page.evaluate(()=>{
+    const states = [
+      {vaultError:true},
+      {paired:false,sameLibrary:false},
+      {paired:true,sameLibrary:true},
+    ]
+    Object.defineProperty(window.chrome,'runtime',{value:{sendMessage(id,message,reply) {
+      if (id!=='aflllkdadnkpkbmbeoebafinpoaefach' || message.type!=='external-status') throw Error()
+      reply({ok:true,accepted:true,sameOrigin:false,sameClient:false,review:false,pendingCount:2,...states.shift()})
+    }}})
+  })
+  let issued=0
+  page.on('request',r=>{ if (r.url().endsWith('/api/extension/pairing-code')) issued++ })
+  await button(page,'浏览器扩展').click()
+  const section=page.locator('.extension-settings')
+  await section.getByText(/存储保护异常/).waitFor()
+  assert.equal(await section.getByRole('button',{name:/一键|切换到/}).count(),0)
+  for (const reason of [/尚未配对/,/端口已变更/]) {
+    await button(page,'刷新列表').click()
+    await section.getByText(reason).waitFor()
+    await section.getByText(/2 项待同步/).waitFor()
+    assert.equal(await section.getByRole('button',{name:/一键/}).count(),0)
+    const action=button(page,'切换到当前资源库…')
+    await action.press('Enter')
+    const dialog=page.getByRole('dialog')
+    await dialog.waitFor()
+    assert.ok(await button(dialog,'取消').evaluate(el=>el===document.activeElement))
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({state:'detached'})
+    assert.ok(await action.evaluate(el=>el===document.activeElement))
+  }
+  assert.equal(issued,0)
+})
+
+for (const reopen of [false,true]) test('B6b 设置 · 配对响应超时后'+
+  (reopen?'丢失探测回包，重进分区核对':'等待后台处理完再核对')+'，不误报异库或重复签发',async t=>{
+  const {page} = await settings(t)
+  const libraryId=crypto.randomUUID(),clientId=crypto.randomUUID()
+  let issued=0
+  page.on('request',r=>{ if (r.url().endsWith('/api/extension/pairing-code')) issued++ })
+  await page.clock.install()
+  await page.evaluate(({libraryId,clientId,reopen})=>{
+    Object.defineProperty(window.chrome,'runtime',{value:{sendMessage(id,message,reply) {
+      if (message.type==='external-pair') {
+        window.pairStarted=true
+        return // No response before the web timeout. The next worker job observes the new grant.
+      }
+      if (reopen && window.pairStarted && !window.lost) {
+        window.lost=true
+        reply()
+        return
+      }
+      window.granted=!!window.pairStarted
+      reply({ok:true,accepted:true,paired:window.granted,sameOrigin:window.granted,
+        sameLibrary:message.libraryId===libraryId,sameClient:message.clientIds.includes(clientId),
+        review:false,pendingCount:0})
+    }}})
+  },{libraryId,clientId,reopen})
+  await page.route('**/api/extension/clients',async route=>{
+    if (!await page.evaluate(()=>window.granted)) return route.continue()
+    const date=new Date().toISOString()
+    await route.fulfill({json:{libraryId,clients:[{clientId,createdAt:date,lastUsedAt:date}]}})
+  })
+  await button(page,'浏览器扩展').click()
+  await button(page,'一键连接 Chrome 扩展').click()
+  await page.waitForFunction(()=>window.pairStarted)
+  await page.clock.fastForward(8100)
+  const section=page.locator('.extension-settings')
+  if (reopen) {
+    await section.getByText(/未能确认连接/).waitFor()
+    await button(page,'外观与布局').click()
+    await button(page,'浏览器扩展').click()
+  }
+  await section.getByText('已连接当前资源库').waitFor({timeout:5000})
+  assert.doesNotMatch(await section.innerText(),/其他资源库|未能确认连接/)
+  assert.equal(await section.locator('.extension-client').count(),1)
+  assert.equal(issued,1)
+})
+
+test('R2-2a · 老库缺失偏好或只有旧字段时保留原端口和代理，主动恢复才切换端口',async t=>{
+  const id = crypto.randomUUID()
+  const seed = await startHost(id,true)
+  await seed.stop()
+  const path = join(dev,'tests',id,'preferences.json')
+  await unlink(path)
+  const legacy = {theme:'dark',accent:'pine',density:'standard',homeCollectionsSide:'right',startView:'library'}
+  for (const prefs of [undefined,legacy,{...legacy,defaultsVersion:2},{...legacy,defaultsVersion:2,language:'en'}]) {
+    if (prefs) await writeFile(path,JSON.stringify(prefs))
+    const english=prefs?.language==='en'
+    const {page,host,close} = await settings(t,id,english)
+    const current = prefs?.defaultsVersion===2
+    const info = page.waitForResponse(r=>r.url().endsWith('/api/desktop/port-info'))
+    await button(page,english?'Desktop & Startup':'桌面与启动').click()
+    assert.equal((await (await info).json()).configuredPort,current ? 12345 : 42731)
+    assert.equal(await page.getByLabel(english?'Local service port':'本地服务端口',{exact:true}).inputValue(),current ? '12345' : '42731')
+    assert.equal(await button(page,current ? english?'Direct only':'仅直连' : '跟随系统代理（兼容 TUN）').getAttribute('aria-pressed'),'true')
+    if (!prefs) await assert.rejects(readFile(path),{code:'ENOENT'})
+    const saved = page.waitForResponse(r=>r.url().endsWith('/api/save-preferences'))
+    await button(page,english?'Restore default':'恢复默认').click()
+    const result = await saved
+    assert.equal(result.request().postDataJSON().servicePort,current ? null : 12345)
+    await page.getByText(english?'Port saved as 12345':'端口已保存为 12345',{exact:true}).waitFor()
+    const disk = JSON.parse(await readFile(path,'utf8'))
+    assert.equal(disk.servicePort,current ? undefined : 12345)
+    assert.equal(disk.defaultsVersion,prefs?.defaultsVersion)
+    assert.equal(disk.language,prefs?.language)
+    assert.equal(disk.siteIconProxy,undefined)
+    await close()
+    await host.stop()
+  }
+})
+
+test('设置 · 新库站标默认仅直连，键盘切换系统代理，重启后读回并切回直连',async t=>{
   const system = '跟随系统代理（兼容 TUN）'
   const first = await settings(t)
   async function switchNetwork(page,from,to,mode) {
@@ -105,11 +223,11 @@ test('设置 · 站标获取网络默认跟随系统，键盘切换仅直连，�
     assert.equal(await button(group,to).getAttribute('aria-pressed'),'true')
     assert.equal(await button(group,from).getAttribute('aria-pressed'),'false')
   }
-  await switchNetwork(first.page,system,'仅直连','direct')
+  await switchNetwork(first.page,'仅直连',system,'system')
   await first.close()
   await first.host.stop()
   const {page} = await settings(t,first.library)
-  await switchNetwork(page,'仅直连',system,'system')
+  await switchNetwork(page,system,'仅直连','direct')
   await page.setViewportSize({width:390,height:480})
   await shot(page,'desktop-narrow')
 })
@@ -185,6 +303,7 @@ test('设置 · 导入和 ZIP 恢复保护失败保留选择，重试前可取�
 test('设置 · 同数替换时 ZIP 与快照均展示移除、回退、恢复名称，缺少清单阻止执行',async t=>{
   const id = crypto.randomUUID()
   const seed = await startHost(id,true)
+  t.after(()=>seed.stop())
   let token = seed.ticket
   async function post(path,body={}) {
     const response = await fetch(seed.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
@@ -196,20 +315,17 @@ test('设置 · 同数替换时 ZIP 与快照均展示移除、回退、恢复�
     const {item} = await post('save',{op:crypto.randomUUID(),url:'https://bay.example/'+slug})
     return (await post('edit',{op:crypto.randomUUID(),id:item.id,versions:{title:1},values:{title}})).item
   }
-  let buffer
-  try {
-    token = (await post('session')).token
-    const old = await add('clouds','云海观测记录')
-    const changed = await add('tide','潮汐观测表')
-    await post('snapshots/create')
-    buffer = Buffer.from((await post('backup/export')).zipBase64,'base64')
-    const body = {kind:'delete',objectType:'resource',targetIds:[old.id],targetVersions:[old.version]}
-    const {preview} = await post('preview-delete',body)
-    await post('delete',{...body,op:crypto.randomUUID(),preview})
-    await add('sail','海湾航线图')
-    await post('edit',{op:crypto.randomUUID(),id:changed.id,versions:{title:2},values:{title:'修订版潮汐观测表'}})
-  } finally { await seed.stop() }
-  const {page} = await settings(t,id)
+  token = (await post('session')).token
+  const old = await add('clouds','云海观测记录')
+  const changed = await add('tide','潮汐观测表')
+  await post('snapshots/create')
+  const buffer = Buffer.from((await post('backup/export')).zipBase64,'base64')
+  const body = {kind:'delete',objectType:'resource',targetIds:[old.id],targetVersions:[old.version]}
+  const {preview} = await post('preview-delete',body)
+  await post('delete',{...body,op:crypto.randomUUID(),preview})
+  await add('sail','海湾航线图')
+  await post('edit',{op:crypto.randomUUID(),id:changed.id,versions:{title:2},values:{title:'修订版潮汐观测表'}})
+  const {page} = await openSettings(t,seed,id,token)
   await button(page,'数据管理').click()
   const modal = page.getByRole('dialog',{name:'整库恢复'})
   const zip = ()=>page.getByLabel('ZIP 备份文件').setInputFiles({name:'harbor.zip',mimeType:'application/zip',buffer})

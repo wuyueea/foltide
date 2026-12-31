@@ -1,14 +1,18 @@
+import { formatMessage, plural, useLocale, type Locale } from '../../packages/ui/i18n'
+import { organizationMessages } from './organizationMessages'
+import { trashMessages } from './trashMessages'
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast, Toaster } from 'sonner'
 import { activeModal } from '../../packages/ui/modalState'
 import { Check } from 'lucide-react'
 import { singleEnter } from '../../packages/ui/activation'
 import { localKey } from '../../packages/ui/selection'
-import type { DeleteCommand } from './deletion'
+import { deletionText, type DeleteCommand, type DeletionSummary } from './deletion'
 import type { useRelations } from './organization'
 import './notifications.css'
 
-export type DeleteUndo = {command:Extract<DeleteCommand,{kind:'delete'}>,target:string}
+export type DeleteUndo = {command:Extract<DeleteCommand,{kind:'delete'}>,target:DeletionSummary}
+type Text=string | ((locale:Locale)=>string)
 type Result = {id:string,message:string,description?:string,group?:string}
 type Entry = Result & {
   description?:string,target?:string,label?:string,disabled?:boolean,
@@ -16,13 +20,17 @@ type Entry = Result & {
 }
 
 export function useResults() {
-  const [results,setResults] = useState<Result[]>([])
+  const locale=useLocale()
+  const [results,setResults] = useState<{id:string,message:Text,description?:Text,group?:string}[]>([])
   return {
-    results,
+    results:results.map(result=>({...result,
+      message:typeof result.message==='function' ? result.message(locale) : result.message,
+      description:typeof result.description==='function' ? result.description(locale) : result.description,
+    })),
     beginCapture() {
       setResults(current=>current.filter(item=>item.group!=='saved'))
     },
-    notify(message:string,description?:string,group?:string) {
+    notify(message:Text,description?:Text,group?:string) {
       const result = {id:crypto.randomUUID(),message,description,group}
       setResults(current=>[result,...current.filter(old=>!group || old.group!==group)])
     },
@@ -30,25 +38,40 @@ export function useResults() {
   }
 }
 
-function deletionText({command:{objectType,targetIds},target}:DeleteUndo) {
-  if (objectType==='resource') return {target,message:targetIds.length+' 项资源已移至回收站'}
-  const kept = target.match(/ · (相关联的 \d+ 项资源已保留)$/)
-  const name = kept ? target.slice(0,kept.index) : target
-  const label = targetIds.length!==1 ? name : objectType==='tag' ? '#'+name+' ' : '「'+name+'」'
-  return {target:name,message:label+'已移至回收站',description:kept?.[1]}
-}
+type Notice = ReturnType<typeof useRelations>['notices'][number]
 
-function organizationText({command,message,target,changes}:ReturnType<typeof useRelations>['notices'][number]) {
-  const action:Record<string,string> = {
-    pin:'已固定',unpin:'已取消固定',inbox:'已放入收集箱',outbox:'已移出收集箱',
+function organizationText(notice:Notice,locale:Locale) {
+  const {command,changes}=notice
+  // Older cached moves have two relationship changes per resource and no counts.
+  const count=notice.count ?? new Set(changes.map(link=>link.resourceId)).size
+  const skipped=notice.skipped ?? Math.max(0,(command.resourceIds?.length ?? count)-count)
+  const t=organizationMessages(locale)
+  const kind=command.kind
+  const target = kind==='inbox' || kind==='outbox' ? t.inbox :
+    kind==='pin' || kind==='unpin' || kind==='reorder' ? t.pinned :
+    command.tags ? command.tags.map(tag=>'#'+tag.name).join(t.separator) : notice.target ?? ''
+  const skip=formatMessage(t.skippedCount,{count:skipped})
+  const actions:Record<string,[string,string,string]>={
+    pin:[t.didPin,t.didPinMany,t.pinCount],unpin:[t.didUnpin,t.didUnpinMany,t.unpinCount],
+    inbox:[t.didAdd,t.didAddMany,t.inboxCount],outbox:[t.didRemove,t.didRemoveMany,t.outboxCount],
   }
-  if (action[command.kind]) return {
-    message:(changes.length>1 ? changes.length+' 项资源' : '')+action[command.kind],
+  if (Object.hasOwn(actions,kind)) {
+    const [single,many,verb]=actions[kind]
+    return {target,message:count===1 ? single : formatMessage(many,{count}),
+      detail:formatMessage(verb,{count})+skip}
   }
-  if (command.kind==='add' || command.kind==='move') return {
-    message:(command.kind==='move'?'已移动到':'已加入')+'「'+target+'」',description:message,
+  if (kind==='add' || kind==='move') {
+    const detail=formatMessage(kind==='move' ? t.movedCount : t.addedCount,{count})+skip
+    return {target,detail,message:formatMessage(kind==='move' ? t.movedTo : t.addedTo,{name:target}),description:detail}
   }
-  return {message,description:['remove','reorder'].includes(command.kind) ? undefined : target}
+  const tags=command.tags?.length ?? 0
+  const message = kind==='add-tags' ?
+    formatMessage(plural(locale,tags,t.addedTag,t.addedTags),{count:tags})+
+    formatMessage(plural(locale,changes.length,t.addedLink,t.addedLinks),{count:changes.length}) :
+    kind==='reorder' ? t.reordered :
+    kind==='remove' ? formatMessage(count===1 ? t.removed : t.removedMany,{count,name:target}) :
+    formatMessage(kind==='tag' ? t.tagged : t.untagged,{count})+skip
+  return {target,detail:message,message,description:['remove','reorder'].includes(kind) ? undefined : target}
 }
 
 const gap = 14
@@ -63,6 +86,7 @@ function Receipt({id}:{id:string}) {
 }
 
 function Notification({entry,paused}:{entry:Entry,paused:boolean}) {
+  const t=trashMessages(useLocale())
   const {message,description,target,label,disabled,undo,expire} = entry
   const remaining = useRef(undo ? 8000 : 3500)
   useLayoutEffect(()=>{
@@ -79,7 +103,7 @@ function Notification({entry,paused}:{entry:Entry,paused:boolean}) {
     <span data-icon="" className="result-mark"><Check size={11} strokeWidth={3}/></span>
     <div role="status"><strong title={target}>{message}</strong>{description && <span data-description="">{description}</span>}</div>
     {undo && <button data-dismissible="false" disabled={disabled} aria-label={label} aria-description={target} title={target}
-      onKeyDown={singleEnter} onClick={undo}>撤销</button>}
+      onKeyDown={singleEnter} onClick={undo}>{t.undo}</button>}
   </div>
 }
 
@@ -88,19 +112,24 @@ export function Notifications({organization,beforeUndo,deletions,undoDelete,expi
   undoDelete:(entry:DeleteUndo)=>void,expireDelete:(id:string)=>void,locked:boolean,hidden:boolean,
   feedback:ReturnType<typeof useResults>,
 }) {
+  const locale=useLocale()
+  const t=trashMessages(locale)
+  const undoLabel=organizationMessages(locale).undoOrganization
   const entries:Entry[] = [
     ...feedback.results.map(result=>({...result,expire:()=>feedback.dismiss(result.id)})),
-    ...organization.undone ? [{id:organization.undone,message:'已撤销'}] : [],
+    ...organization.undone ? [{id:organization.undone,message:t.undone}] : [],
     ...deletions.map(item=>({
-      id:item.command.op,...deletionText(item),label:'撤销删除',disabled:locked,
+      id:item.command.op,...deletionText(item.command,item.target,locale),label:t.undoDelete,disabled:locked,
       undo:()=>undoDelete(item),expire:()=>expireDelete(item.command.op),
     })),
-    ...[...organization.notices].reverse().map((notice,index)=>({
-      id:notice.command.op,target:notice.target,...organizationText(notice),
-      label:index ? '撤销整理 '+notice.target+' '+notice.message : '撤销整理',
-      disabled:organization.locked,undo:()=>{beforeUndo();void organization.undo(notice.command.op)},
-      expire:()=>organization.expire(notice.command.op),
-    })),
+    ...[...organization.notices].reverse().map((notice,index)=>{
+      const {detail,...display}=organizationText(notice,locale)
+      return {
+        id:notice.command.op,...display,label:index ? undoLabel+' '+display.target+' '+detail : undoLabel,
+        disabled:organization.locked,undo:()=>{beforeUndo();void organization.undo(notice.command.op)},
+        expire:()=>organization.expire(notice.command.op),
+      }
+    }),
   ]
   const stack = useRef<HTMLDivElement>(null)
   const [hover,setHover] = useState(false)
@@ -189,7 +218,7 @@ export function Notifications({organization,beforeUndo,deletions,undoDelete,expi
     }}
     onBlur={event=>{if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false)}}>
     <Stack.Provider value={{entries:current,paused:hover || focus || concealed}}>
-      <Toaster customAriaLabel="操作通知" hotkey={[]} position="bottom-right" gap={gap}
+      <Toaster customAriaLabel={t.notifications} hotkey={[]} position="bottom-right" gap={gap}
         offset={20} mobileOffset={{bottom:16,right:14}} expand={expanded}
         visibleToasts={expanded ? entries.length : 4} swipeDirections={[]}/>
     </Stack.Provider>

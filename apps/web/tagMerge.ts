@@ -1,3 +1,4 @@
+import {useMessages} from './messages'
 import { useEffect, useRef, useState } from 'react'
 import { validTag, type Tag, type Confirmation, type ReadResult } from './organization'
 
@@ -31,6 +32,7 @@ function validPlan(plan:MergePlan,tags:Tag[],keepId:string) {
 export function useTagMerge(request:(path:string,body:object)=>Promise<Response>,
   reload:(confirmation?:Confirmation)=>Promise<ReadResult>,scope:string,
   recover:()=>void,completed:(plan:MergePlan)=>void):TagMerge {
+  const m=useMessages()
   const [view,setView] = useState<View>(idle)
   const [warning,setWarning] = useState(false)
   const previewId = useRef(0)
@@ -47,13 +49,13 @@ export function useTagMerge(request:(path:string,body:object)=>Promise<Response>
   async function preview(tags:Tag[],keepId:string) {
     if (current.current) return
     const id = ++previewId.current
-    setView({phase:'previewing',message:'正在读取合并预览…'})
+    setView({phase:'previewing',message:m.mergeReading})
     try {
       const response = await request('preview-merge-tags',targets(tags,keepId))
       if (id!==previewId.current) return
       if (response.status===409) {
         await reload()
-        if (id===previewId.current) setView({phase:'stale',message:'标签已变化，请重新选择并预览'})
+        if (id===previewId.current) setView({phase:'stale',message:m.previewStale})
         return
       }
       if (!response.ok) throw Error()
@@ -61,7 +63,7 @@ export function useTagMerge(request:(path:string,body:object)=>Promise<Response>
       if (!validPlan(plan,tags,keepId)) throw Error()
       if (id===previewId.current) setView({phase:'ready',plan,message:''})
     } catch {
-      if (id===previewId.current) setView({phase:'error',message:'无法核对合并范围，请重新预览'})
+      if (id===previewId.current) setView({phase:'error',message:m.previewError})
     }
   }
 
@@ -77,11 +79,11 @@ export function useTagMerge(request:(path:string,body:object)=>Promise<Response>
     try {
       if (!saved) {
         const checking = mode==='check'
-        setView({plan,phase:checking?'checking':'saving',message:checking?'正在核对合并结果…':'正在合并标签…'})
+        setView({plan,phase:checking?'checking':'saving',message:checking?m.mergeChecking:m.merging})
         if (!checking) cache(entry)
         const response = await request(checking?'check-merge-tags':'merge-tags',command)
         if (checking && response.status===404) {
-          setView({plan,phase:'retry',message:'未查到合并回执，可按原操作号重试'})
+          setView({plan,phase:'retry',message:m.mergeReceipt})
           return
         }
         const result = await response.json()
@@ -90,9 +92,9 @@ export function useTagMerge(request:(path:string,body:object)=>Promise<Response>
           cache()
           const refreshed = Array.isArray(await reload().catch(()=>undefined))
           current.current = undefined
-          const reason = result.state==='stale' ? '合并预览已过期' :
-            result.state==='mismatch' ? '操作号与原请求不符' : '合并请求无效'
-          setView({phase:'stale',message:reason+(refreshed?'，请重新选择并预览':'，请刷新列表后重选')})
+          const reason = result.state==='stale' ? m.mergeExpired :
+            result.state==='mismatch' ? m.mismatch : m.invalidMerge
+          setView({phase:'stale',message:reason+(refreshed?m.reselect:m.refreshReselect)})
           return
         }
         if (response.status!==200 || result.op!==op || result.changed!==tags.length-1 ||
@@ -100,14 +102,14 @@ export function useTagMerge(request:(path:string,body:object)=>Promise<Response>
             tags.some((tag,i)=>result.tags[i].count!==tag.count)) throw Error()
         saved = true
       }
-      setView({plan,phase:'reading',message:'标签已合并，正在更新列表…'})
+      setView({plan,phase:'reading',message:m.mergedReading})
       if (!Array.isArray(await reload({merge:{plan,op}}))) throw Error()
       cache()
       current.current = undefined
-      setView({phase:'done',plan,message:'标签已合并'})
+      setView({phase:'done',plan,message:m.merged})
       completed(plan)
     } catch {
-      setView({plan,phase:saved?'read':'unknown',message:saved?'标签已合并，请重新读取列表':'合并结果待核对'})
+      setView({plan,phase:saved?'read':'unknown',message:saved?m.mergedRead:m.mergeUnknown})
     } finally { running.current = false }
   }
 
@@ -125,7 +127,7 @@ export function useTagMerge(request:(path:string,body:object)=>Promise<Response>
   },[scope])
 
   return {...view,locked:!!current.current,
-    message:warning ? view.message+'（仅在本页保留，刷新可能丢失）' : view.message,
+    message:warning ? view.message+m.mergeWarning : view.message,
     preview,
     reset() {
       if (current.current) return

@@ -1,3 +1,4 @@
+import {type messages, useMessages} from './messages'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Check, ChevronLeft, ChevronRight, Folder, FolderOpen, Funnel, Inbox, Layers, ListFilter, Pin, PinOff, Search, Tag, X } from 'lucide-react'
@@ -11,7 +12,9 @@ import { activeModal, modalSelector } from '../../packages/ui/modalState'
 import { useReflow } from './libraryMotion'
 import './filters.css'
 
-const flags={pinned:'已固定',inbox:'收集箱',ungrouped:'未归类'}
+function stateLabels(m:ReturnType<typeof messages>) {
+  return {pinned:m.pinned,inbox:m.inbox,ungrouped:m.uncategorized}
+}
 const icons={pinned:Pin,inbox:Inbox,ungrouped:Layers}
 export type Query = {pinned?:boolean,inbox?:boolean,ungrouped?:boolean,group?:CollectionId,tags?:string[]}
 type Props={
@@ -36,6 +39,8 @@ export function matches(items:Resource[],q:Query) {
 }
 
 function LegacyChips({query,index,change,batch,tags}:Props) {
+  const m=useMessages()
+  const flags=stateLabels(m)
   const {tags:required,...conditions}=query
   const keys=(Object.keys(conditions) as (keyof typeof conditions)[]).filter(k=>conditions[k])
   const [blocked,setBlocked]=useState(false)
@@ -49,33 +54,34 @@ function LegacyChips({query,index,change,batch,tags}:Props) {
     <div className="chip-list">
       {keys.map(k=>{
         const text=k==='group' ? index[query.group!].name : flags[k]
-        return <button key={k} className="plain" aria-disabled={batch} title={text} aria-label={'移除条件 '+text}
+        return <button key={k} className="plain" aria-disabled={batch} title={text} aria-label={m.removeFilter+text}
           onClick={()=>remove({...query,[k]:undefined})}><span className="truncate">{text}</span><X size={13}/></button>
       })}
       {required?.map(id=>{
         const text=tags?.find(tag=>tag.id===id)?.name
-        return <button key={id} className="plain" aria-disabled={batch} title={text} aria-label={'移除标签条件 '+text}
+        return <button key={id} className="plain" aria-disabled={batch} title={text} aria-label={m.removeTagFilter+text}
           onClick={()=>remove(toggleTag(query,id))}>
           <Tag size={13}/><span className="truncate">{text}</span><X size={13}/>
         </button>
       })}
     </div>
-    <button className="plain clear-filters" aria-disabled={batch} onClick={()=>remove({})}>清空筛选</button>
-    {batch && blocked && <span role="status">请先退出选择再更改筛选</span>}
+    <button className="plain clear-filters" aria-disabled={batch} onClick={()=>remove({})}>{m.clearFilters}</button>
+    {batch && blocked && <span role="status">{m.filterLocked}</span>}
   </div>
 }
 
 function Finder({index,tags,query,back,pick}:Pick<Props,'index'|'query'|'tags'> & {
   back:(keyboard:boolean)=>void,pick:(id:CollectionId,keyboard:boolean)=>void
 }) {
+  const m=useMessages()
   const search=useDraft('')
   const input=useRef<HTMLInputElement>(null)
   const term=search.committed.trim().normalize('NFKC').toLowerCase()
-  const kind=tags ? '标签' : '集合'
+  const kind=tags ? m.tags : m.collections
   const choices=(tags ?? Object.values(index)).filter(c=>c.name.normalize('NFKC').toLowerCase().includes(term))
   const selected=(id:string)=>tags ? !!query.tags?.includes(id) : query.group===id
   useLayoutEffect(()=>{input.current?.focus()},[])
-  return <section className="filter-child" aria-label={'筛选'+kind} onKeyDown={e=>{
+  return <section className="filter-child" aria-label={m.filterPrefix+kind} onKeyDown={e=>{
     if (search.pending.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return
     const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-option]')]
     const i=buttons.indexOf(e.target as HTMLButtonElement)
@@ -90,11 +96,11 @@ function Finder({index,tags,query,back,pick}:Pick<Props,'index'|'query'|'tags'> 
     } else if (e.repeat && e.key==='Enter') e.preventDefault()
   }}>
     <div className="filter-head">
-      <button className="plain icon" aria-label="返回筛选" onClick={e=>back(e.detail===0)}><ChevronLeft size={17}/></button>
-      <strong>{tags ? '同时包含的标签' : '选择集合'}</strong>
+      <button className="plain icon" aria-label={m.backFilters} onClick={e=>back(e.detail===0)}><ChevronLeft size={17}/></button>
+      <strong>{tags ? m.allTags : m.chooseCollection}</strong>
     </div>
     <label className="find-collection"><Search size={15}/>
-      <input ref={input} aria-label={'检索'+kind} placeholder={'检索'+kind} autoComplete="off" {...search.input}/>
+      <input ref={input} aria-label={m.find+kind} placeholder={m.find+kind} autoComplete="off" {...search.input}/>
     </label>
     <div className="filter-scroll">
       {choices.map(c=><button className="filter-item" key={c.id} data-option={c.id}
@@ -103,7 +109,7 @@ function Finder({index,tags,query,back,pick}:Pick<Props,'index'|'query'|'tags'> 
         <span className="truncate" title={c.name}>{c.name}</span>
         {selected(c.id) && <Check size={16}/>}
       </button>)}
-      {!choices.length && <p role="status" className="subtle">没有匹配的{kind}</p>}
+      {!choices.length && <p role="status" className="subtle">{m.noMatching}{kind}</p>}
     </div>
   </section>
 }
@@ -112,6 +118,8 @@ function LegacyFilters({query,index,tags,change,batch,scope,count,dragging,check
   scope:string,count:number,dragging:boolean
   checkCover:React.RefObject<((layer:HTMLElement)=>void) | null>
 }) {
+  const m=useMessages()
+  const flags=stateLabels(m)
   const [open,setOpen]=useState<false|'hover'|'explicit'>(false)
   const [fixed,setFixed]=useState(false)
   const [child,setChild]=useState<false|'group'|'tags'>(false)
@@ -278,8 +286,8 @@ function LegacyFilters({query,index,tags,change,batch,scope,count,dragging,check
     }
   },[open,fixed,child])
   return <div className="filter-anchor" ref={root} onPointerEnter={()=>setInside(true)} onPointerLeave={()=>setInside(false)}>
-    <button type="button" className="plain filter-trigger" aria-label="筛选" ref={trigger}
-      title={fixed?'筛选 · 已固定面板':'筛选'} data-active={active || !!open || fixed} aria-expanded={!!open}
+    <button type="button" className="plain filter-trigger" aria-label={m.filter} ref={trigger}
+      title={fixed?m.filterFixed:m.filter} data-active={active || !!open || fixed} aria-expanded={!!open}
       onPointerEnter={e=>{if (e.pointerType==='mouse') setHover(true)}} onPointerLeave={()=>setHover(false)}
       onKeyDown={e=>{if (e.key==='Enter' && e.repeat) e.preventDefault()}}
       onClick={e=>{
@@ -290,9 +298,9 @@ function LegacyFilters({query,index,tags,change,batch,scope,count,dragging,check
           setOpen('explicit')
         }
       }}>
-      <Funnel size={16}/><span>筛选</span>{fixed && <Pin className="fixed-mark" size={12}/>}
+      <Funnel size={16}/><span>{m.filter}</span>{fixed && <Pin className="fixed-mark" size={12}/>}
     </button>
-    {open && <div className="filter-panel" ref={panel} role="region" aria-label="筛选资源"
+    {open && <div className="filter-panel" ref={panel} role="region" aria-label={m.filterResources}
       onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}}
       onKeyDownCapture={e=>{
         if (e.nativeEvent.isComposing || composing.current || e.nativeEvent.keyCode===229) return
@@ -316,15 +324,15 @@ function LegacyFilters({query,index,tags,change,batch,scope,count,dragging,check
         if (!child && focus) trigger.current?.focus({preventScroll:true})
       }}>
       <div className="filter-head">
-        <strong>筛选</strong><span className="subtle truncate" title={scope}>{scope} · {count} 项</span>
-        <button className="plain icon ml-auto" aria-label={fixed?'取消固定筛选':'固定筛选'} title={fixed?'取消固定':'固定面板'}
+        <strong>{m.filter}</strong><span className="subtle truncate" title={scope}>{scope} · {m.items(count)}</span>
+        <button className="plain icon ml-auto" aria-label={fixed?m.unpinFilter:m.pinFilter} title={fixed?m.unpin:m.pinPanel}
           aria-pressed={fixed} onClick={()=>setFixed(!fixed)}>
           {fixed?<PinOff size={16}/>:<Pin size={16}/>}
         </button>
-        <button className="plain icon" aria-label="关闭筛选" onClick={()=>close(true)}><X size={17}/></button>
+        <button className="plain icon" aria-label={m.closeFilter} onClick={()=>close(true)}><X size={17}/></button>
       </div>
       <div className="filter-scroll">
-        <p className="subtle">{batch?'请先退出选择再更改筛选':'同时满足以下条件'}</p>
+        <p className="subtle">{batch?m.filterLocked:m.matchAll}</p>
         {(Object.keys(flags) as (keyof typeof flags)[]).map(key=>{
           const Icon=icons[key]
           return <button className="filter-item" key={key} aria-pressed={!!query[key]} disabled={batch}
@@ -334,14 +342,14 @@ function LegacyFilters({query,index,tags,change,batch,scope,count,dragging,check
         })}
         <button className="filter-item" ref={group} disabled={batch} aria-expanded={child==='group'}
           onClick={e=>child==='group' ? back(e.detail===0) : setChild('group')}>
-          <Folder size={16}/>所属集合
-          <span className="truncate subtle ml-auto">{query.group?index[query.group].name:'不限'}</span>
+          <Folder size={16}/>{m.belongs}
+          <span className="truncate subtle ml-auto">{query.group?index[query.group].name:m.any}</span>
           <ChevronRight size={15}/>
         </button>
         {tags && <button className="filter-item" ref={tag} disabled={batch} aria-expanded={child==='tags'}
           onClick={e=>child==='tags' ? back(e.detail===0) : setChild('tags')}>
-          <Tag size={16}/>标签
-          <span className="subtle ml-auto">{query.tags?.length ? '已选 '+query.tags.length+' 项' : '不限'}</span>
+          <Tag size={16}/>{m.tag}
+          <span className="subtle ml-auto">{query.tags?.length ? m.selectedItems(query.tags.length) : m.any}</span>
           <ChevronRight size={15}/>
         </button>}
       </div>
@@ -370,7 +378,8 @@ export function Filters(props:PanelProps) {
   return props.candidates ? <LibraryFilters {...props} candidates={props.candidates}/> : <LegacyFilters {...props}/>
 }
 
-function activeConditions({query,index,tags}:Props) {
+function activeConditions({query,index,tags}:Props,m:ReturnType<typeof messages>) {
+  const flags=stateLabels(m)
   const chips:{key:string,name:string,icon:React.ReactNode,next:Query,tag?:boolean}[]=[]
   for (const flag of Object.keys(flags) as (keyof typeof flags)[]) {
     if (!query[flag]) continue
@@ -395,8 +404,9 @@ export function Chips(props:ChipProps) {
 }
 
 export function FilterEmpty(props:Props & {candidates:Resource[],total:number,across:()=>void}) {
+  const m=useMessages()
   const {batch,change,total,across,candidates}=props
-  const best=activeConditions(props).map(({name,next})=>({name,next,count:matches(candidates,next).length}))
+  const best=activeConditions(props,m).map(({name,next})=>({name,next,count:matches(candidates,next).length}))
     .filter(item=>item.count).sort((a,b)=>b.count-a.count)[0]
   function apply(action:()=>void) {
     action()
@@ -408,21 +418,22 @@ export function FilterEmpty(props:Props & {candidates:Resource[],total:number,ac
     if (e.key==='Enter' && e.repeat) e.preventDefault()
   }}>
     <FolderOpen size={24} aria-hidden="true"/>
-    <h2 role="status">没有匹配的资源</h2>
-    <p>{total ? '放宽范围和条件后，全库可找到 '+total+' 项。' : '可以从全部资源中添加已有条目。'}</p>
+    <h2 role="status">{m.noMatches}</h2>
+    <p>{total ? m.fmt(m.relax,{items:m.items(total)}) : m.addFromAll}</p>
     <div>
-      <button className="plain" disabled={batch} onClick={()=>apply(()=>change({}))}>解除全部条件</button>
+      <button className="plain" disabled={batch} onClick={()=>apply(()=>change({}))}>{m.clearAll}</button>
       {best && <button className="action" disabled={batch} onClick={()=>apply(()=>change(best.next))}>
-        <span className="truncate" title={best.name}>移除「{best.name}」 · {best.count} 项</span>
+        <span className="truncate" title={best.name}>{m.fmt(m.removeChoice,{name:best.name})} · {m.items(best.count)}</span>
       </button>}
       {total>0 && <button className={best?'plain outlined':'action'} disabled={batch}
-        onClick={()=>apply(across)}>在全库搜索 · {total} 项</button>}
+        onClick={()=>apply(across)}>{m.across} · {m.items(total)}</button>}
     </div>
   </div>
 }
 
 function LibraryChips(props:ChipProps) {
-  const chips=activeConditions(props)
+  const m=useMessages()
+  const chips=activeConditions(props,m)
   const strip=useRef<HTMLDivElement>(null)
   useReflow(strip,!props.dragging && chips.length<100)
   function remove(next:Query,position?:number) {
@@ -440,16 +451,17 @@ function LibraryChips(props:ChipProps) {
     }}>
       {chips.map(({key,name,icon,next,tag},i)=><div className="library-chip" key={key}>
         {icon}<span className="truncate" title={name}>{name}</span>
-        <button aria-label={(tag?'移除标签条件 ':'移除条件 ')+name} title={'移除'+name} onClick={()=>remove(next,i)}>
+        <button aria-label={(tag?m.removeTagFilter:m.removeFilter)+name} title={m.remove+name} onClick={()=>remove(next,i)}>
           <X size={13}/>
         </button>
       </div>)}
     </div>
-    <button className="plain clear-filters" onClick={()=>remove({})}>清空筛选</button>
+    <button className="plain clear-filters" onClick={()=>remove({})}>{m.clearFilters}</button>
   </div>
 }
 
 function LibraryFilters(props:PanelProps & {candidates:Resource[]}) {
+  const m=useMessages()
   const {query,batch,dragging}=props
   const panelId=useId()
   const [open,setOpen]=useState<false|'hover'|'explicit'>(false)
@@ -543,13 +555,13 @@ function LibraryFilters(props:PanelProps & {candidates:Resource[]}) {
       else close()
     }}>
       <Popover.Trigger type="button" ref={trigger} className="plain filter-trigger library-filter" disabled={batch || dragging}
-        aria-label="筛选" title="筛选 · F" aria-keyshortcuts="F" data-active={!!total || !!open}
+        aria-label={m.filter} title={m.filterKey} aria-keyshortcuts="F" data-active={!!total || !!open}
         aria-haspopup={false} aria-expanded={!!open} aria-controls={open ? panelId : undefined}
-        aria-description={total ? '已选 '+total+' 个条件' : '未设筛选'}
+        aria-description={total ? m.fmt(m.selectedFilters,{filters:m.filters(total)}) : m.noFilter}
         onPointerEnter={e=>{if (!open && !e.buttons && e.pointerType==='mouse') setHover(true)}}
         onPointerLeave={()=>setHover(false)}
         onKeyDown={e=>{if (e.key==='Enter' && e.repeat) e.preventDefault()}}>
-        <ListFilter size={16}/><span>筛选</span>{total>0 && <b>{total}</b>}
+        <ListFilter size={16}/><span>{m.filter}</span>{total>0 && <b>{total}</b>}
       </Popover.Trigger>
       {open && <Popover.Portal container={root}>
         <Popover.Positioner className="facet-positioner" anchor={trigger}
@@ -565,12 +577,16 @@ function FilterPanel({id,query,index,tags=[],change,count,candidates,close,focus
   focusSearch:boolean,id:string
   candidates:Resource[],close:()=>void
 }) {
+  const m=useMessages()
+  const flags=stateLabels(m)
   const panel=useRef<HTMLDivElement>(null)
   const input=useRef<HTMLInputElement>(null)
   const scroll=useRef<HTMLDivElement>(null)
   const find=useDraft('')
   const term=find.committed.trim().normalize('NFKC').toLowerCase()
-  const [tab,setTab]=useState('集合')
+  const categories={status:m.status,collections:m.collections,tags:m.tags}
+  type Category=keyof typeof categories
+  const [tab,setTab]=useState<Category>('collections')
   const [hint,setHint]=useState('')
   const total=conditionCount(query)
   const groups=Object.values(index)
@@ -593,21 +609,21 @@ function FilterPanel({id,query,index,tags=[],change,count,candidates,close,focus
     scroll.current!.scrollTop=0
     setHint('')
   },[tab,term])
-  function pick(next:Query,category:string) {
+  function pick(next:Query,category:Category) {
     change(next)
     if (!term) return
-    if (category!=='状态') setTab(category)
+    if (category!=='status') setTab(category)
     find.commit('')
     input.current?.focus({preventScroll:true})
   }
   let hintText=''
-  function choice(category:string,id:string,name:string,active:boolean,next:Query,icon:React.ReactNode) {
-    const hot=category==='状态' && !term
+  function choice(category:Category,id:string,name:string,active:boolean,next:Query,icon:React.ReactNode) {
+    const hot=category==='status' && !term
     const nextCount=size(next)
     const current=active ? count : nextCount
     const replacing=!!(next.group || next.ungrouped) && !!(query.group || query.ungrouped) &&
       (next.group!==query.group || next.ungrouped!==query.ungrouped)
-    const preview=(active?'移除':replacing?'替换':'选中')+'后 '+nextCount+' 项'
+    const preview=m.fmt(active?m.afterRemove:replacing?m.afterReplace:m.afterSelect,{items:m.items(nextCount)})
     const key=category+id
     if (hint===key) hintText=preview
     return <button key={key} className={hot?'facet-hot':'facet-value'} data-facet data-empty={!current}
@@ -619,21 +635,21 @@ function FilterPanel({id,query,index,tags=[],change,count,candidates,close,focus
     </button>
   }
   const matches=(name:string)=>name.normalize('NFKC').toLowerCase().includes(term)
-  const sections=[
-    {label:'状态',items:(Object.keys(flags) as (keyof typeof flags)[]).filter(key=>matches(flags[key])).map(key=>{
+  const sections:{label:Category,items:React.ReactNode[],selected?:number}[]=[
+    {label:'status',items:(Object.keys(flags) as (keyof typeof flags)[]).filter(key=>matches(flags[key])).map(key=>{
       const Icon=libraryIcons[key]
       const next={...query,[key]:query[key]?undefined:true}
       if (key==='ungrouped') next.group=undefined
-      return choice('状态',key,flags[key],!!query[key],next,<Icon size={15}/>)
+      return choice('status',key,flags[key],!!query[key],next,<Icon size={15}/>)
     })},
-    {label:'集合',selected:Number(!!query.group),items:groups.filter(item=>matches(item.name)).map(item=>
-      choice('集合',item.id,item.name,item.id===query.group,toggleGroup(query,item.id),<CollectionMark item={item} size={15}/>))},
-    {label:'标签',selected:query.tags?.length,items:ordered.filter(tag=>matches(tag.name)).map(tag=>
-      choice('标签',tag.id,tag.name,!!query.tags?.includes(tag.id),toggleTag(query,tag.id),<b aria-hidden="true">#</b>))}
+    {label:'collections',selected:Number(!!query.group),items:groups.filter(item=>matches(item.name)).map(item=>
+      choice('collections',item.id,item.name,item.id===query.group,toggleGroup(query,item.id),<CollectionMark item={item} size={15}/>))},
+    {label:'tags',selected:query.tags?.length,items:ordered.filter(tag=>matches(tag.name)).map(tag=>
+      choice('tags',tag.id,tag.name,!!query.tags?.includes(tag.id),toggleTag(query,tag.id),<b aria-hidden="true">#</b>))}
   ]
   const visible=sections.filter(section=>section.items.length && (term || section.label===tab))
   return <Popover.Popup id={id} ref={panel} role="region" initialFocus={false} finalFocus={false}
-    className="filter-panel library-facets" aria-label="筛选资源" onKeyDownCapture={e=>{
+    className="filter-panel library-facets" aria-label={m.filterResources} onKeyDownCapture={e=>{
     if (find.pending.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) {e.stopPropagation();return}
     if (e.key==='Escape') {
       e.preventDefault()
@@ -654,30 +670,30 @@ function FilterPanel({id,query,index,tags=[],change,count,candidates,close,focus
       choices[0]?.click()
     }
   }}>
-    <div className="facet-head"><strong>筛选资源</strong>
-      <button className="plain icon" aria-label="关闭筛选" onClick={close}><X size={16}/></button>
+    <div className="facet-head"><strong>{m.filterResources}</strong>
+      <button className="plain icon" aria-label={m.closeFilter} onClick={close}><X size={16}/></button>
     </div>
     <div className="find-collection"><Search size={15}/>
-      <input ref={input} aria-label="查找条件" placeholder="查找状态、集合或标签…" autoComplete="off" {...find.input}/>
-      {find.input.value && <button aria-label="清空条件查找" onClick={()=>{find.commit('');input.current?.focus()}}><X size={14}/></button>}
+      <input ref={input} aria-label={m.findFilter} placeholder={m.findPlaceholder} autoComplete="off" {...find.input}/>
+      {find.input.value && <button aria-label={m.clearFind} onClick={()=>{find.commit('');input.current?.focus()}}><X size={14}/></button>}
     </div>
     {!term && <>
       <div className="facet-quick">{sections[0].items}</div>
       <div className="facet-tabs">{sections.slice(1).map(({label,selected})=>
-        <button key={label} aria-label={label} aria-pressed={tab===label} onClick={()=>{
-          if (label==='标签' && tab!==label) setOrder(sortedTags())
+        <button key={label} aria-label={categories[label]} aria-pressed={tab===label} onClick={()=>{
+          if (label==='tags' && tab!==label) setOrder(sortedTags())
           setTab(label)
-        }}>{label}{!!selected && <small>{selected}</small>}</button>)}</div>
+        }}>{categories[label]}{!!selected && <small>{selected}</small>}</button>)}</div>
     </>}
     <div className="facet-scroll" ref={scroll}>
-      {visible.map(({label,items})=><div key={label} role="group" aria-label={'筛选'+label}>
-        {!!term && <div className="facet-label">{label}</div>}{items}</div>)}
-      {!visible.length && <p role="status">{term?'没有匹配的条件':'暂无可选项'}</p>}
+      {visible.map(({label,items})=><div key={label} role="group" aria-label={m.filterPrefix+categories[label]}>
+        {!!term && <div className="facet-label">{categories[label]}</div>}{items}</div>)}
+      {!visible.length && <p role="status">{term?m.noFilterMatches:m.noChoices}</p>}
     </div>
     <div className="facet-foot">
-      <button disabled={!total} onClick={()=>{change({});find.commit('');setHint('');input.current?.focus()}}>清空筛选</button>
-      <small className="truncate" data-preview={!!hintText}>{hintText || (total?'已选 '+total+' 个条件':'未设筛选')}</small>
-      <button className="primary" onClick={close}>查看 {count} 项</button>
+      <button disabled={!total} onClick={()=>{change({});find.commit('');setHint('');input.current?.focus()}}>{m.clearFilters}</button>
+      <small className="truncate" data-preview={!!hintText}>{hintText || (total?m.fmt(m.selectedFilters,{filters:m.filters(total)}):m.noFilter)}</small>
+      <button className="primary" onClick={close}>{m.fmt(m.viewItems,{items:m.items(count)})}</button>
     </div>
   </Popover.Popup>
 }

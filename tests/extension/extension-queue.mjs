@@ -6,10 +6,12 @@ import {createServer} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
-import {runInNewContext} from 'node:vm'
+import {createContext,runInContext} from 'node:vm'
 import {until} from '../support/popup.mjs'
 
 const script=await readFile(new URL('../../apps/browser-extension/worker.js',import.meta.url),'utf8')
+const vault=await readFile(new URL('../../apps/browser-extension/vault.js',import.meta.url),'utf8')
+const i18n=await readFile(new URL('../../apps/browser-extension/i18n.js',import.meta.url),'utf8')
 const origin='http://127.0.0.1:31579'
 const url='https://queue.example/风景/甲#上'
 const other='https://queue.example/风景/甲#下'
@@ -18,9 +20,9 @@ const reply=(value,status=200)=>Response.json(value,{status})
 
 // The service and Chrome storage below are private, in-memory test doubles.
 // A restart replaces the entire worker context, never the durable store.
-function fixture(executeScript=async()=>{throw Error('protected')}) {
+function fixture(executeScript=async()=>{throw Error('protected')},accept=true,uiLanguage='zh-CN') {
   const data={},temp={},calls=[],receipts=new Map(),pages=new Map()
-  const budgets=new WeakMap(),requests=[]
+  const budgets=new WeakMap(),requests=[],endpoints=[],reads=[]
   const signals={timeout(ms){
     const signal=AbortSignal.timeout(ms)
     budgets.set(signal,ms)
@@ -28,10 +30,18 @@ function fixture(executeScript=async()=>{throw Error('protected')}) {
   }}
   const state={libraryId:uuid(),collections:[{id:uuid(),name:'原集合'}],
     tags:[{id:uuid(),name:'旧标签'},{id:uuid(),name:'新增标签'}],theme:'light'}
-  let message,link,failStorage=false,offline=false,intercept,failCheck=false
+  let message,externalMessage,link,installed,worker,deviceKey,readBarrier,failStorage=false,offline=false,intercept,failCheck=false
+  const menus=new Set()
   const store=values=>({
     setAccessLevel:async()=>{},
     async get(keys){
+      if (values===data) reads.push(keys)
+      if (readBarrier && [keys].flat().includes(readBarrier.field)) {
+        const wait=readBarrier
+        readBarrier=null
+        wait.entered.resolve()
+        await wait.resume.promise
+      }
       const wanted=keys===null?Object.keys(values):[keys].flat()
       return structuredClone(Object.fromEntries(wanted.filter(k=>Object.hasOwn(values,k)).map(k=>[k,values[k]])))
     },
@@ -42,6 +52,7 @@ function fixture(executeScript=async()=>{throw Error('protected')}) {
     async remove(keys){for(const k of [keys].flat()) delete values[k]},
   })
   async function service(endpoint,options) {
+    endpoints.push(endpoint)
     requests.push([options.method,new URL(endpoint).pathname,budgets.get(options.signal)])
     if (offline) throw Error('offline')
     if (options.method==='HEAD') return new Response(null,{headers:{'Foltide-Instance':uuid()}})
@@ -78,27 +89,452 @@ function fixture(executeScript=async()=>{throw Error('protected')}) {
   function restart(cold=false) {
     if(cold) for(const name of Object.keys(temp)) delete temp[name]
     const chrome={
+      i18n:{getUILanguage:()=>uiLanguage},
       storage:{local:store(data),session:store(temp)},
       runtime:{id:'test',getURL:path=>'chrome-extension://test/'+path,
-        onInstalled:{addListener(){}},onMessage:{addListener:fn=>{message=fn}}},
-      contextMenus:{onClicked:{addListener:fn=>{link=fn}}},
+        onInstalled:{addListener:fn=>{installed=fn}},onMessage:{addListener:fn=>{message=fn}},
+        onMessageExternal:{addListener:fn=>{externalMessage=fn}}},
+      contextMenus:{onClicked:{addListener:fn=>{link=fn}},removeAll:async()=>menus.clear(),
+        create:(options,done)=>{
+          if (menus.fail) chrome.runtime.lastError={message:'menu failed'}
+          else { menus.add(options.id); menus.title=options.title }
+          done?.()
+          delete chrome.runtime.lastError
+        }},
       scripting:{executeScript},
       action:{setTitle:async()=>{},setBadgeText:async({text})=>{temp.badge=text}},
     }
-    runInNewContext(script,{chrome,fetch:service,crypto,URL,TextEncoder,AbortSignal:signals,setTimeout,clearTimeout,structuredClone})
+    worker=createContext({chrome,fetch:service,crypto,URL,TextEncoder,TextDecoder,btoa,atob,
+      AbortSignal:signals,setTimeout,clearTimeout,structuredClone,
+      importScripts(name) {
+        if (name==='i18n.js') return runInContext(i18n,worker)
+        assert.equal(name,'vault.js')
+        runInContext(vault,worker)
+        // Only IndexedDB is substituted. Real Chrome coverage below exercises its transactions.
+        worker.loadVaultKey=async create=>{
+          if (!deviceKey && create)
+            deviceKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+          return deviceKey
+        }
+      }})
+    runInContext(script,worker)
   }
   restart()
-  const send=payload=>new Promise(resolve=>message(payload,
+  const dispatch=payload=>new Promise(resolve=>message(payload,
     {id:'test',url:'chrome-extension://test/popup.html'},value=>resolve(structuredClone(value))))
+  const ready=accept?dispatch({type:'accept-consent'}):null
+  const send=async payload=>{await ready;return dispatch(payload)}
+  const external=async (payload,sender={})=>{
+    await ready
+    return new Promise(resolve=>{
+      const source={origin,url:origin+'/',frameId:0,tab:{incognito:false},...sender}
+      if (externalMessage(payload,source,value=>resolve(structuredClone(value)))!==true) resolve()
+    })
+  }
   const inspect=(retry=false,extra={})=>send({type:'inspect',url,retry,...extra})
-  return {state,send,calls,requests,temp,data,restart,receipts,pages,inspect,
+  return {state,send,external,calls,requests,endpoints,reads,temp,data,restart,receipts,pages,inspect,menus,installed:()=>installed(),
+    loseKey:()=>{deviceKey=undefined},getKey:()=>deviceKey,
+    pauseRead:field=>readBarrier={field,entered:Promise.withResolvers(),resume:Promise.withResolvers()},
+    read:async name=>structuredClone((await runInContext('local.get(null)',worker))[name]),
+    async upgrade(){
+      delete data.vaultCheck
+      delete data.consentVersion
+      restart(true)
+      assert.ok((await send({type:'accept-consent'})).accepted)
+    },
     pair:()=>send({type:'pair',origin,code:'fictional'}),
     submit:(input,extra={})=>send({type:'submit',input,libraryId:state.libraryId,...extra}),
     offline:value=>{offline=value},failStorage:value=>{failStorage=value},
     intercept:fn=>{intercept=fn},failCheck:value=>{failCheck=value},
-    link:(pageUrl=url)=>link({menuItemId:'foltide-inbox',pageUrl,linkUrl:other},{id:1,title:'来源页'}),
+    link:async(pageUrl=url)=>{await ready;return link({menuItemId:'foltide-inbox',pageUrl,linkUrl:other},{id:1,title:'来源页'})},
     captures:()=>calls.filter(call=>call.path==='capture').map(call=>call.body)}
 }
+
+const probe={type:'external-status'}
+const connect={type:'external-pair',mode:'connect',code:'fictional'}
+const switchLibrary={...connect,mode:'switch'}
+const connected={ok:true,connected:true,review:false}
+
+test('B6b · 仅接受普通回环顶层网页的两种消息，地址仅取自浏览器',async()=>{
+  const f=fixture()
+  for (const sender of [
+    {origin:'https://example.com'},{origin:'http://localhost:12345'},{origin:'null'},
+    {origin:'http://127.0.0.1'},{origin:'http://127.0.0.1:0'},{origin:'http://127.0.0.1:65536'},
+    {origin:undefined,url:'invalid'},{url:'https://example.com'},{frameId:1},{frameId:undefined},
+    {tab:{incognito:true}},{id:'another-extension'},
+  ]) {
+    assert.equal(await f.external(probe,sender),undefined)
+    assert.equal(await f.external(connect,sender),undefined)
+  }
+  for (const message of [null,{}, {type:'accept-consent'}, {type:'disconnect'}, {type:'inspect',url}])
+    assert.equal(await f.external(message),undefined)
+  assert.deepEqual(f.requests,[])
+  assert.deepEqual(await f.external({...connect,origin:'http://127.0.0.1:12345'},{origin:undefined}),connected)
+  assert.deepEqual(f.endpoints,[origin+'/',origin+'/api/ext/pair'])
+  assert.equal(await f.read('origin'),origin)
+  assert.equal(f.data.token.sealed,1)
+})
+
+test('B6b · 同意前仅访问同意版本，拒绝连接、重连与切换',async()=>{
+  const f=fixture(undefined,false)
+  Object.assign(f.data,{token:'legacy',consentVersion:2})
+  assert.deepEqual(await f.external(probe),{ok:true,accepted:false})
+  for (const mode of ['connect','reconnect','switch'])
+    assert.deepEqual(await f.external({...connect,mode}),{ok:false,reason:'consent-required'})
+  assert.deepEqual(f.reads,Array(4).fill('consentVersion'))
+  assert.deepEqual(f.requests,[])
+  assert.equal(f.getKey(),undefined)
+})
+
+test('B6b · 状态仅返回比较结果与计数，重连复核配对前后的库身份',async()=>{
+  const f=fixture()
+  const {libraryId}=f.state
+  const reconnect={...connect,mode:'reconnect',expectedLibraryId:libraryId}
+  for (const code of [undefined,null,1,{},['text'],'','   ','x'.repeat(129)])
+    assert.deepEqual(await f.external({...connect,code}),{ok:false,reason:'invalid-code'})
+  assert.deepEqual(await f.external({...connect,mode:'other'}),{ok:false,reason:'invalid-mode'})
+  assert.deepEqual(f.requests,[])
+  assert.deepEqual(await f.external(connect),connected)
+  const clientId=await f.read('clientId')
+  const status={ok:true,accepted:true,paired:true,sameLibrary:true,sameClient:true,sameOrigin:true,pendingCount:0,review:false}
+  const sender={origin:'http://127.0.0.1:65535',url:'http://127.0.0.1:65535/'}
+  const before=structuredClone(f.data)
+  f.requests.length=0
+  assert.deepEqual(await f.external({...probe,libraryId,clientIds:[uuid(),clientId]}),status)
+  assert.deepEqual(await f.external({...probe,libraryId:null,clientIds:clientId},sender),
+    {...status,sameLibrary:false,sameClient:false,sameOrigin:false})
+  for (const message of [connect,{...reconnect,expectedLibraryId:uuid()},{...reconnect,expectedLibraryId:null}])
+    assert.deepEqual(await f.external(message),{ok:false,reason:'confirm-required',paired:true,pendingCount:0})
+  assert.deepEqual(f.requests,[])
+  f.state.libraryId=uuid()
+  assert.equal((await f.external(reconnect)).ok,false)
+  assert.deepEqual(f.data,before)
+  f.state.libraryId=libraryId
+  assert.deepEqual(await f.external(reconnect),connected)
+  assert.notEqual(await f.read('clientId'),clientId)
+})
+
+test('B6b · 有队列须显式切换，保留密文并暂停整队，断开后同样保护',async()=>{
+  const f=fixture()
+  await f.pair()
+  f.offline(true)
+  const {op}=await f.submit({url,note:'kept private'})
+  const body=structuredClone(f.data['queue:'+op]),meta=structuredClone(f.data['delivery:'+op])
+  f.offline(false)
+  f.requests.length=0
+  for (const paired of [true,false]) {
+    if (!paired) await f.send({type:'disconnect'})
+    const {libraryId}=f.state
+    assert.deepEqual(await f.external({...probe,libraryId}),{
+      ok:true,accepted:true,paired,sameLibrary:true,sameClient:false,sameOrigin:true,pendingCount:1,review:false})
+    for (const message of [connect,{...connect,mode:'reconnect',expectedLibraryId:libraryId}])
+      assert.deepEqual(await f.external(message),{ok:false,reason:'confirm-required',paired,pendingCount:1})
+  }
+  assert.deepEqual(f.requests,[])
+  f.state.libraryId=uuid()
+  assert.deepEqual(await f.external(switchLibrary),{...connected,review:true})
+  assert.equal(await f.read('review'),true)
+  assert.equal((await f.inspect(true)).review,true)
+  assert.deepEqual(f.data['queue:'+op],body)
+  assert.deepEqual(f.data['delivery:'+op],meta)
+  assert.deepEqual(f.captures(),[])
+})
+
+test('B6b · 外部探测与配对遇到密钥损坏时不覆盖也不请求宿主',async()=>{
+  const f=fixture()
+  await f.pair()
+  f.loseKey()
+  const before=structuredClone(f.data)
+  f.requests.length=0
+  assert.deepEqual(await f.external(probe),{ok:true,accepted:true,vaultError:true})
+  assert.deepEqual(await f.external(switchLibrary),{ok:false,reason:'vault-error'})
+  assert.deepEqual(f.data,before)
+  assert.deepEqual(f.requests,[])
+})
+
+test('B6b · 弹窗配对先到时，外部连接排队复核，不能覆盖新授权',async()=>{
+  const f=fixture()
+  await f.send({type:'consent'})
+  const barrier=f.pauseRead('consentVersion')
+  const popup=f.pair()
+  await barrier.entered.promise
+  const web=f.external(connect)
+  barrier.resume.resolve()
+  assert.equal((await popup).connected,true)
+  assert.deepEqual(await web,{ok:false,reason:'confirm-required',paired:true,pendingCount:0})
+  assert.deepEqual(f.endpoints,[origin+'/',origin+'/api/ext/pair'])
+})
+
+test('R2-2c · Chrome 语言、配对覆盖、右键、断开和授权失效共享同一语言边界',async()=>{
+  const notices=[]
+  const f=fixture(async({args})=>{notices.push(...args);return [{result:true}]},false,'en-GB')
+  const en='Save to Foltide Inbox',zh='用 Foltide 放入收集箱'
+  f.data.language='zh-CN'
+  assert.deepEqual(await f.send({type:'consent'}),{accepted:false,locale:'en'})
+  assert.match((await f.inspect()).error,/consent/i)
+  assert.deepEqual(f.requests,[])
+  await f.send({type:'accept-consent'})
+  assert.equal(f.menus.title,en)
+  await f.link()
+  assert.equal(notices.at(-1).message,'Pair Foltide first')
+  assert.equal(notices.at(-1).tone,'error')
+  assert.equal((await f.inspect()).lastLink.tone,'error')
+  await f.pair()
+  f.state.language='zh-CN'
+  assert.equal((await f.inspect()).locale,'zh-CN')
+  assert.equal(f.menus.title,zh)
+  assert.equal(f.data.language,'zh-CN')
+  f.restart()
+  f.offline(true)
+  await f.link()
+  assert.equal(notices.at(-1).message,'链接已暂存，等待同步')
+  assert.equal(notices.at(-1).tone,'warning')
+  f.offline(false)
+  f.state.language='system'
+  const sync=await f.inspect(true)
+  assert.equal(sync.locale,'en')
+  assert.equal(sync.lastLink.message,'Link saved to Inbox')
+  assert.equal(sync.lastLink.tone,'success')
+  assert.equal(f.menus.title,en)
+  f.state.language='zh-CN'
+  await f.link()
+  assert.equal(notices.at(-1).message,'链接已放入收集箱')
+  assert.equal(f.menus.title,zh)
+  delete f.state.language
+  const changed=await f.inspect()
+  assert.equal(changed.locale,'en')
+  assert.equal(changed.lastLink.message,'Link saved to Inbox')
+  f.state.language='zh-CN'
+  await f.inspect()
+  const disconnected=await f.send({type:'disconnect'})
+  assert.equal(disconnected.locale,'en')
+  assert.match(disconnected.message,/Disconnected/)
+  assert.equal(f.data.language,undefined)
+  assert.equal(f.menus.title,en)
+  await f.pair()
+  await f.inspect()
+  f.intercept(()=>reply({},401))
+  const denied=await f.submit({url})
+  assert.equal(denied.locale,'en')
+  assert.ok(denied.unauthorized)
+  assert.equal(f.data.language,undefined)
+  assert.equal(f.menus.title,en)
+  assert.doesNotMatch(denied.message,/\p{Script=Han}/u)
+})
+
+test('R2-2c · 英文队列使用结构化消息，历史中文和正文按原样保留',async()=>{
+  const f=fixture(undefined,false,'zh-TW')
+  const op=uuid(),body={op,libraryId:f.state.libraryId,url:other,note:'离线原文'}
+  const meta={phase:'blocked',message:'旧版记录，请手动核对原归属'}
+  Object.assign(f.data,{['queue:'+op]:body,['delivery:'+op]:meta})
+  await f.send({type:'accept-consent'})
+  assert.equal(f.menus.title,'用 Foltide 放入收集箱')
+  await f.pair()
+  f.state.language='en'
+  assert.equal((await f.inspect()).locale,'en')
+  assert.equal(f.data.language,'en')
+  assert.equal(f.menus.title,'Save to Foltide Inbox')
+  assert.equal(f.data['delivery:'+op].sealed,1)
+  f.offline(true)
+  const queued=await f.submit({url})
+  assert.match(queued.message,/sync/)
+  f.restart(true)
+  const offline=await f.inspect()
+  assert.equal(offline.locale,'en')
+  assert.equal(offline.pending.find(x=>x.op===op).message,meta.message)
+  assert.equal(offline.pending.find(x=>x.op===op).note,body.note)
+  assert.equal(offline.pending.find(x=>x.op===queued.op).message,queued.message)
+  assert.deepEqual(await f.read('delivery:'+op),meta)
+  const encrypted=structuredClone(f.data['delivery:'+queued.op])
+  f.offline(false)
+  f.state.language=null
+  const restored=await f.inspect()
+  assert.equal(restored.locale,'zh-CN')
+  assert.equal(restored.pending.find(x=>x.op===queued.op).message,'已暂存，等待同步')
+  assert.deepEqual(f.data['delivery:'+queued.op],encrypted)
+  f.state.language='en'
+  f.intercept(()=>reply({state:'deleted',item:{id:uuid()}}))
+  const blocked=await f.inspect(true)
+  assert.match(blocked.pending.find(x=>x.op===queued.op).message,/Trash/)
+  assert.doesNotMatch(blocked.message,/\p{Script=Han}|\{\w+\}/u)
+  f.loseKey()
+  assert.match((await f.inspect()).error,/encrypt/i)
+})
+
+test('CWS · 同意前旧菜单、旧授权、直接消息均不读取收藏或请求宿主',async()=>{
+  const f=fixture(undefined,false)
+  f.menus.add('foltide-inbox')
+  f.data.token='legacy'
+  f.data.origin=origin
+  const initial=structuredClone(f.data)
+  await f.installed()
+  assert.equal(f.menus.size,0)
+  assert.equal((await f.send({type:'consent'})).accepted,false)
+  for (const result of [await f.pair(),await f.inspect(true),await f.submit({url}),
+    await f.send({type:'disconnect'}),await f.send({type:'discard',op:uuid()})]) assert.ok(result.error)
+  await f.link()
+  assert.deepEqual(f.temp,{})
+  assert.deepEqual(f.requests,[])
+  assert.deepEqual(f.data,initial)
+  assert.equal((await f.send({type:'accept-consent'})).accepted,true)
+  assert.equal(f.menus.size,1)
+  f.restart(true)
+  assert.equal((await f.send({type:'consent'})).accepted,true)
+})
+
+test('CWS · 旧明文原子迁移，配额失败不覆盖，冷启动仍可核对并投递',async()=>{
+  const f=fixture(undefined,false)
+  const op=uuid(),clientId=uuid(),token='A'.repeat(64),libraryId=f.state.libraryId
+  const body={op,libraryId,url,title:'山海',note:'敏感备注',sourceUrl:other,sourceName:'来源',tagIds:[f.state.tags[0].id]}
+  const old={origin,token,clientId,libraryId,review:false,['queue:'+op]:body,
+    ['delivery:'+op]:{phase:'unknown',message:'等待核对',tagNames:['私人标签']}}
+  Object.assign(f.data,structuredClone(old))
+  f.failStorage(true)
+  assert.ok((await f.send({type:'accept-consent'})).error)
+  assert.deepEqual(f.data,old)
+  assert.deepEqual(f.requests,[])
+  f.failStorage(false)
+  f.restart(true)
+  assert.ok((await f.send({type:'accept-consent'})).accepted)
+  const raw=JSON.stringify(f.data)
+  for(const secret of [url,other,body.note,body.title,body.sourceName,'私人标签',token,clientId,origin,libraryId])
+    assert.ok(!raw.includes(secret))
+  assert.equal(f.getKey().extractable,false)
+  f.restart(true)
+  assert.deepEqual((await f.inspect(true)).pending,[])
+  assert.deepEqual(f.calls.filter(c=>c.path.includes('capture')),[{path:'check-capture',body},{path:'capture',body}])
+})
+
+test('CWS · 密钥丢失时不替换密钥、不覆盖、不静默回退明文',async()=>{
+  const f=fixture()
+  await f.pair()
+  f.offline(true)
+  await f.submit({url,note:'私密'})
+  const before=structuredClone(f.data)
+  assert.ok(!JSON.stringify(before).includes('私密'))
+  f.loseKey()
+  f.restart(true)
+  f.offline(false)
+  f.requests.length=0
+  for (const result of [await f.inspect(true),await f.pair(),await f.submit({url:other}),await f.send({type:'accept-consent'})])
+    assert.match(result.error,/加密|本地保护/)
+  assert.equal(f.getKey(),undefined)
+  assert.deepEqual(f.data,before)
+  assert.deepEqual(f.requests,[])
+})
+
+test('CWS · 密文错位、状态缺失和损坏不能触发错误重试，正常项仍结清',async()=>{
+  const f=fixture()
+  await f.pair()
+  f.offline(true)
+  const bodies=[]
+  for(let i=0;i<5;i++) bodies.push(await f.submit({url:url+i,note:'离线正文'+i}))
+  const [a,b,c,d,e]=bodies
+  const key=x=>'queue:'+x.op
+  ;[f.data[key(a)],f.data[key(b)]]=[f.data[key(b)],f.data[key(a)]]
+  delete f.data['delivery:'+c.op]
+  f.data['delivery:'+d.op]=f.data[key(d)]
+  const original=structuredClone(f.data)
+  f.offline(false)
+  f.restart(true)
+  const result=await f.inspect(true)
+  assert.deepEqual(f.captures().map(x=>x.op),[e.op])
+  assert.equal(result.pending.length,4)
+  assert.ok(result.pending.every(x=>x.blocked))
+  assert.equal(result.pending.find(x=>x.op===c.op).note,'离线正文2')
+  for (const item of [a,b,c,d]) assert.deepEqual(f.data[key(item)],original[key(item)])
+})
+
+test('CWS · HTTP 网址可查重和收藏，获取与确认站标均不能发请求',async()=>{
+  const f=fixture()
+  await f.pair()
+  const http='http://news.example/post'
+  const {libraryId}=await f.inspect(false,{url:http})
+  assert.equal(f.calls.at(-1).path,'lookup')
+  const count=f.requests.length
+  for(const type of ['icon','confirm-icon']) assert.match((await f.send({type,url:http,libraryId})).message,/HTTPS/)
+  assert.equal(f.requests.length,count)
+  assert.ok((await f.submit({url:http})).saved)
+})
+
+for (const field of ['consentVersion','origin']) test('CWS · 右键读取 '+field+' 期间重配，不能把旧来源页写入新配对',async()=>{
+  const f=fixture()
+  await f.pair()
+  const original=f.state.libraryId
+  const wait=f.pauseRead(field)
+  const link=f.link()
+  await wait.entered.promise
+  f.state.libraryId=uuid()
+  const pair=f.pair()
+  wait.resume.resolve()
+  await Promise.all([link,pair])
+  assert.equal(f.captures().length,1)
+  assert.equal(f.captures()[0].libraryId,original)
+  assert.equal(f.temp.lastLink.libraryId,original)
+})
+
+test('CWS · 同时收到两次右键收藏只向原库投递一次',async()=>{
+  const f=fixture()
+  await f.pair()
+  const wait=f.pauseRead('origin')
+  const a=f.link()
+  await wait.entered.promise
+  const b=f.link()
+  await new Promise(resolve=>setImmediate(resolve))
+  wait.resume.resolve()
+  await Promise.all([a,b])
+  assert.equal(f.captures().length,1)
+  assert.equal(f.temp.lastLink.op,f.captures()[0].op)
+})
+
+test('CWS · 连击在首次提交期间到达，同意状态读取晚于回执仍合并',async()=>{
+  const f=fixture()
+  await f.pair()
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers()
+  f.intercept(async()=>{entered.resolve();await resume.promise})
+  const first=f.link()
+  await entered.promise
+  const wait=f.pauseRead('consentVersion')
+  const second=f.link()
+  await wait.entered.promise
+  resume.resolve()
+  await first
+  wait.resume.resolve()
+  await second
+  assert.equal(f.captures().length,1)
+  assert.equal(f.receipts.size,1)
+})
+
+test('CWS · 首次菜单安装异常后重开自动恢复，无须重复同意',async()=>{
+  const f=fixture(undefined,false)
+  f.menus.fail=true
+  assert.ok((await f.send({type:'accept-consent'})).error)
+  assert.equal(f.menus.size,0)
+  f.menus.fail=false
+  f.restart(true)
+  assert.ok((await f.send({type:'consent'})).accepted)
+  assert.equal(f.menus.size,1)
+})
+
+test('CWS · 重配确认状态缺失先核对，正文缺失的孤立投递记录不可静默消失',async()=>{
+  const f=fixture()
+  await f.pair()
+  f.offline(true)
+  const a=await f.submit({url})
+  const b=await f.submit({url:other})
+  f.offline(false)
+  await f.pair()
+  delete f.data.review
+  delete f.data['queue:'+b.op]
+  f.restart(true)
+  const result=await f.inspect(true)
+  assert.equal(result.review,true)
+  assert.equal(f.calls.filter(c=>c.path.includes('capture')).length,0)
+  assert.ok(result.pending.find(item=>item.op===b.op).blocked)
+  assert.ok(f.data['delivery:'+b.op])
+  assert.equal((await f.inspect('manual',{libraryId:f.state.libraryId})).pending.length,1)
+  assert.deepEqual(f.captures().map(x=>x.op),[a.op])
+})
 
 test('R2 · 配对码失效与服务地址错误或不可达分别定位',async()=>{
   const f=fixture()
@@ -235,6 +671,7 @@ test('8A · 旧队列字段损坏仅隔离该项，保留原文及其余项的�
   const bad=[{title:42},{url:[url]},{note:{value:'备注'}},{inbox:'false'}].map(fields=>
     ({op:uuid(),libraryId:f.state.libraryId,url,note:'原文',...fields}))
   for (const body of bad) f.data['queue:'+body.op]=structuredClone(body)
+  await f.upgrade()
   f.offline(true)
   const good=await f.submit({url:other,title:'可投递'})
   f.offline(false)
@@ -246,7 +683,7 @@ test('8A · 旧队列字段损坏仅隔离该项，保留原文及其余项的�
     const item=pending.find(item=>item.op===body.op)
     assert.ok(item.invalid && item.blocked && typeof item.url==='string')
     assert.equal(item.title,undefined)
-    assert.deepEqual(f.data['queue:'+body.op],body)
+    assert.deepEqual(await f.read('queue:'+body.op),body)
   }
 })
 
@@ -270,6 +707,7 @@ test('P2 · 投递状态损坏仅隔离配对项，保留原输入直到明确�
   const good={op:uuid(),libraryId,url:other,note:'正常项'}
   f.data['queue:'+good.op]=good
   f.data['delivery:'+good.op]={...valid,link:null,legacy:null,retainedId:null,collectionNames:null,tagNames:null}
+  await f.upgrade()
   const deliveries=()=>f.calls.filter(call=>call.path.endsWith('capture'))
   const {pending,message,review}=await f.inspect(true)
   assert.equal(message,'已同步 1 项，'+bodies.length+' 项同步受阻')
@@ -288,8 +726,8 @@ test('P2 · 投递状态损坏仅隔离配对项，保留原输入直到明确�
     assert.deepEqual(item,{...body,phase:'blocked',blocked:true,unknown:false,retained:false,
       message:'同步状态记录异常，已暂停自动同步。原输入已保留。',link:!!body.sourceUrl,
       collectionNames:[group.name],tagNames:[tag.name],retainedId:undefined})
-    assert.deepEqual(f.data['queue:'+body.op],body)
-    assert.deepEqual(f.data['delivery:'+body.op],damaged[i])
+    assert.deepEqual(await f.read('queue:'+body.op),body)
+    assert.deepEqual(await f.read('delivery:'+body.op),damaged[i])
     await f.send({type:'discard',op:body.op})
     assert.ok(!Object.hasOwn(f.data,'queue:'+body.op) && !Object.hasOwn(f.data,'delivery:'+body.op))
   }
@@ -397,6 +835,7 @@ test('05B · 旧队列先核对原载荷，失效身份不冒认，损坏项不�
   f.data['queue:'+uuid()]={url:'bad'}
   const broken=uuid()
   f.data['queue:'+broken]={op:broken,url:other,note:'残缺记录',collectionIds:42}
+  await f.upgrade()
   f.receipts.set(before.op,{body:before,result:{state:'active',op:before.op,changed:1,existing:false,
     item:{id:uuid(),url,title:before.title,note:before.note},groups:[],tags:[],inbox:false}})
   const inspect=await f.inspect(true)
@@ -420,6 +859,7 @@ test('P2 · 旧队列整队确认后先查原回执，仅无库标识且无旧 I
   for (const body of [legacy,unknown,tagged]) f.data['queue:'+body.op]=structuredClone(body)
   f.data['delivery:'+unknown.op]={phase:'unknown',message:'写入结果待核对'}
   f.data['delivery:'+tagged.op]=null
+  await f.upgrade()
   const libraryId=uuid()
   f.state.libraryId=libraryId
   await f.pair()
@@ -441,7 +881,7 @@ test('P2 · 旧队列整队确认后先查原回执，仅无库标识且无旧 I
   assert.equal(f.pages.get(url).item.note,legacy.note)
   assert.deepEqual(result.pending.map(item=>[item.op,item.phase,item.note]),
     [unknown,tagged].map(body=>[body.op,'blocked',body.note]))
-  for (const body of [unknown,tagged]) assert.deepEqual(f.data['queue:'+body.op],body)
+  for (const body of [unknown,tagged]) assert.deepEqual(await f.read('queue:'+body.op),body)
   assert.ok(!Object.hasOwn(f.data,'queue:'+legacy.op) && !Object.hasOwn(f.data,'delivery:'+legacy.op))
 })
 
@@ -571,11 +1011,12 @@ test('R2 · 链接原页提示的图标、位置、浅深色和减少动效，�
       }
     }).observe(document.body,{childList:true})
   })
-  const f=fixture(async({func,args})=>{
+  const inject=async({func,args})=>{
     // Execute Chrome's injection callback and its serialized arguments in an offline tab.
     const result=await page.evaluate(func,...args)
     return [{result}]
-  })
+  }
+  const f=fixture(inject)
   await f.pair()
   const hint=page.getByRole('status')
   for (const dark of [false,true]) {
@@ -615,6 +1056,24 @@ test('R2 · 链接原页提示的图标、位置、浅深色和减少动效，�
   await f.link(source)
   assert.equal(await hint.count(),0)
   assert.equal(f.temp.badge,'✓')
+  await page.goto(source)
+  const english=fixture(inject,true,'fr-FR')
+  const marks=new Set(),colors=new Set()
+  for (const [tone,message] of [['error','Pair Foltide first'],['success','Link saved to Inbox'],
+      ['warning','Link saved locally, waiting to sync']]) {
+    if (tone==='success') await english.pair()
+    if (tone==='warning') english.offline(true)
+    await english.link(source)
+    assert.equal(english.temp.lastLink.tone,tone)
+    const appearance=await hint.evaluate(el=>({lang:el.lang,text:el.innerText,
+      path:getComputedStyle(el.querySelector('path')).d,color:getComputedStyle(el).color}))
+    assert.equal(appearance.lang,'en')
+    assert.equal(appearance.text,message)
+    marks.add(appearance.path)
+    colors.add(appearance.color)
+  }
+  assert.equal(marks.size,3)
+  assert.equal(colors.size,3)
 })
 
 test('B6a · 仅取标 POST 等待 10 秒，探活和其余接口均保留 5 秒',async()=>{
@@ -678,7 +1137,8 @@ test('05B · 重启读回字段排序变化后右键重复离线入箱仍只有�
   await f.link()
   const before=await f.inspect()
   const op=before.pending[0].op
-  f.data['queue:'+op]=Object.fromEntries(Object.entries(f.data['queue:'+op]).reverse())
+  f.data['queue:'+op]=Object.fromEntries(Object.entries(await f.read('queue:'+op)).reverse())
+  await f.upgrade()
   f.restart(true)
   await f.link()
   assert.deepEqual((await f.inspect()).pending.map(x=>x.op),[op])
@@ -779,6 +1239,8 @@ test('05B MV3 · 中断在途请求，唤醒真实后台只核对回执，浏览
     return {page,cdp,extension,send:message=>page.evaluate(message=>chrome.runtime.sendMessage(message),message)}
   }
   const first=await start()
+  assert.equal((await first.send({type:'consent'})).accepted,false)
+  assert.equal((await first.send({type:'accept-consent'})).accepted,true)
   assert.equal((await first.send({type:'pair',origin,code:'fictional'})).connected,true)
   await t.test('B6a · 真实后台等待慢站 5.4 秒仍能取得站标票据',async()=>{
     const result=await first.send({type:'icon',url,libraryId})
@@ -798,8 +1260,24 @@ test('05B MV3 · 中断在途请求，唤醒真实后台只核对回执，浏览
   assert.equal(revived.pending[0].note,'重启后仍可取回')
   await context.close()
   const second=await start()
+  const raw=await second.page.evaluate(async()=>JSON.stringify(await chrome.storage.local.get(null)))
+  for (const secret of [token,libraryId,url,'重启后仍可取回']) assert.ok(!raw.includes(secret))
   const again=await second.send({type:'inspect',url,retry:true})
   assert.equal(again.pending[0]?.op,capture.op)
+  assert.deepEqual(commands,['capture','check-capture'])
+  // Remove only this temporary profile's key database, including while the
+  // worker is alive. A cached handle must not hide the loss on the next save.
+  const snapshot=await second.page.evaluate(()=>chrome.storage.local.get(null))
+  await second.page.evaluate(()=>new Promise((resolve,reject)=>{
+    const request=indexedDB.deleteDatabase('foltide-vault')
+    request.onsuccess=()=>resolve()
+    request.onerror=()=>reject(request.error)
+    request.onblocked=()=>reject(Error('key database still open'))
+  }))
+  const uiLanguage=await second.page.evaluate(()=>chrome.i18n.getUILanguage())
+  const failure=await second.send({type:'submit',libraryId,input:{url:other}})
+  assert.match(failure.error,uiLanguage.toLowerCase().startsWith('zh')?/加密/:/encrypt/i)
+  assert.deepEqual(await second.page.evaluate(()=>chrome.storage.local.get(null)),snapshot)
   assert.deepEqual(commands,['capture','check-capture'])
   t.diagnostic('Chrome '+context.browser().version())
 })

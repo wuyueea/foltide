@@ -5,10 +5,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 
 record DesktopPreferences(string TrayClick,bool QuickClipboard,string QuickHotkey,bool LaunchAtLogin,
-    string StartView,string Accent,string Theme);
+    string StartView,string Accent,string Theme,string? Language=null,int? DefaultsVersion=null);
 record Collection(string Id,string Name,string? Icon=null,string? Color=null);
 record Tag(string Id,string Name);
-record LibraryStatus(Collection[] Collections,Tag[] Tags,string LibraryId,string? Accent,string? Theme);
+record LibraryStatus(Collection[] Collections,Tag[] Tags,string LibraryId,string? Accent,string? Theme,string? Language=null);
 record Grant(string LaunchCode);
 record SavedItem(string Id,string Url,string Title,string? Note,int Version,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? SourceName=null,
@@ -132,7 +132,7 @@ sealed class HostClient(string directory,bool integrate) : IDisposable
                 if (!host.WaitForExit(2000))
                 {
                     StopTimedOut=true;
-                    if (throwOnTimeout) throw new IOException("本机服务未能退出。");
+                    if (throwOnTimeout) throw new IOException(DesktopLocale.StopTimeout.Text);
                     return;
                 }
             }

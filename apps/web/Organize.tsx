@@ -1,7 +1,9 @@
+import { formatMessage, useLocale } from '../../packages/ui/i18n'
+import { organizationMessages, reviewCount } from './organizationMessages'
 import { DragOverlay, PointerSensor, useSensor, useSensors, type DndContextProps, type DragStartEvent, type PointerSensorProps } from '@dnd-kit/core'
 import { getEventCoordinates } from '@dnd-kit/utilities'
 import { SiteMark } from '../../packages/ui/LibraryRows'
-import { displayRow } from './address'
+import { displayRow } from '../../packages/ui/address'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { FolderPlus, FolderInput, Undo2 } from 'lucide-react'
 import type { CollectionId, Resource } from '../../packages/ui/model'
@@ -23,12 +25,16 @@ type Props = {
 function plan(items:Resource[],source:CollectionId|undefined,target:CollectionId,move:boolean) {
   const changed=items.filter(item=>!item.groups.includes(target))
   const skipped=items.length-changed.length
-  const reason=source===target ? '来源和目标相同' :
-    move && (!source || items.some(item=>!item.groups.includes(source))) ? '请先进入来源集合再移动' :
-    !changed.length ? '已全部在目标集合' : ''
-  const count=changed.length
-  const message=(move?'移动 ':'新增 ')+count+' 项 · 跳过 '+skipped+' 项'
-  return {items,source,target,move,changed,skipped,reason,message}
+  const reason=source===target ? 'sameTarget' :
+    move && (!source || items.some(item=>!item.groups.includes(source))) ? 'needSource' :
+    !changed.length ? 'alreadyThere' : undefined
+  return {items,source,target,move,changed,skipped,reason} as const
+}
+
+function impact(action:Plan,t:ReturnType<typeof organizationMessages>) {
+  const skipped = formatMessage(t.skipCount,{count:action.skipped})
+  if (action.reason) return t[action.reason]+(action.skipped===action.items.length ? skipped : '')
+  return formatMessage(action.move?t.moveCount:t.addCount,{count:action.changed.length})+skipped
 }
 
 export function revise(current:Relations,action:Plan) {
@@ -42,15 +48,18 @@ export function revise(current:Relations,action:Plan) {
 }
 
 function RelationPath({from,to}:{from:string,to:string}) {
+  const t=organizationMessages(useLocale())
   return <div className="relation-path">
-    <span>来源</span><bdi>{from}</bdi>
-    <span>目标</span><bdi>{to}</bdi>
+    <span>{t.source}</span><bdi>{from}</bdi>
+    <span>{t.target}</span><bdi>{to}</bdi>
   </div>
 }
 
 export function Organizer({items,source,scopeName,index,apply,close,create,initialTarget}:Props & {
   items:Resource[],close:()=>void,create?:()=>void,initialTarget?:CollectionId
 }) {
+  const locale=useLocale()
+  const t=organizationMessages(locale)
   const all=Object.values(index)
   const [target,setTarget]=useState(()=>initialTarget ?? all.find(c=>c.id!==source && items.some(i=>!i.groups.includes(c.id)))?.id ?? all[0].id)
   const [move,setMove]=useState(false)
@@ -58,7 +67,7 @@ export function Organizer({items,source,scopeName,index,apply,close,create,initi
   const [fields,setFields]=useState<HTMLDivElement|null>(null)
   const scrolledAway=useRef<HTMLElement | null>(null)
   const revealedTop=useRef<number | null>(null)
-  const layout=useOrganizerLayout(fields,scopeName,index[target].name,move)
+  const layout=useOrganizerLayout(fields,scopeName,index[target].name,move,move?t.moveTo:t.addTo)
   const {whole,summary}=layout
   const reading=useRef<Bookmark|null>(null)
   const pathOrigin=useRef<Bookmark|null>(null)
@@ -201,7 +210,7 @@ export function Organizer({items,source,scopeName,index,apply,close,create,initi
     }
   },[layout,visit,fields])
   const pathButton=<button className="verify-path" onClick={verify}>
-    {visit ? visit.detail?'返回明细':'返回原处' : '核对全名'}
+    {visit ? visit.detail?t.backDetails:t.back : t.verify}
   </button>
   return <div className="contents" onBlur={space.cancel} onKeyUp={space.handlers.onKeyUpCapture}
     onKeyDown={e=>{
@@ -211,12 +220,12 @@ export function Organizer({items,source,scopeName,index,apply,close,create,initi
       if (e.key==='Enter' && !e.defaultPrevented && e.target instanceof HTMLButtonElement &&
           !checkTarget(e.target)) e.preventDefault()
     }}>
-  <CollectionDialog title="整理到集合" kind={whole?'organizer whole':'organizer'} close={close}>
+  <CollectionDialog title={t.organizeTitle} kind={whole?'organizer whole':'organizer'} close={close}>
     <div className="collection-fields" ref={setFields}>
       <div className="organize-source">
-        <strong>{items.length===1 ? items[0].title : '已选 '+items.length+' 项'}</strong>
+        <strong>{items.length===1 ? items[0].title : formatMessage(t.selected,{count:items.length})}</strong>
       </div>
-      <label>目标集合
+      <label>{t.destination}
         <select data-initial value={target} onChange={e=>{
           setVisit(null)
           reading.current=pathOrigin.current=null
@@ -225,21 +234,21 @@ export function Organizer({items,source,scopeName,index,apply,close,create,initi
           {all.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       </label>
-      {create && <button className="plain justify-self-start" onClick={create}><FolderPlus size={16}/>新建集合</button>}
+      {create && <button className="plain justify-self-start" onClick={create}><FolderPlus size={16}/>{t.newCollection}</button>}
       {summary && <div className="organize-path">
         <RelationPath from={scopeName} to={index[target].name}/>
         {whole && visit && pathButton}
       </div>}
       <div className="relation-kind" onClick={()=>setVisit(null)}>
-        <button className="plain" aria-pressed={!move} onClick={()=>setMove(false)}><FolderPlus size={16}/>添加归属</button>
-        <button className="plain" aria-pressed={move} disabled={!source} onClick={()=>setMove(true)}><FolderInput size={16}/>移动</button>
+        <button className="plain" aria-pressed={!move} onClick={()=>setMove(false)}><FolderPlus size={16}/>{t.addMembership}</button>
+        <button className="plain" aria-pressed={move} disabled={!source} onClick={()=>setMove(true)}><FolderInput size={16}/>{t.move}</button>
       </div>
-      <p className="subtle">{move ? '只解除来源集合的归属，跳过的项保持原样。' :
-        source ? '保留所有原有归属。' : '保留所有原有归属。进入具体集合后可移动。'}</p>
-      <details onToggle={toggleReview} onKeyDown={pageReview}><summary>核对 {items.length} 项</summary>
+      <p className="subtle">{move ? t.moveHint :
+        source ? t.addHint : t.openSource}</p>
+      <details onToggle={toggleReview} onKeyDown={pageReview}><summary>{reviewCount(locale,items.length)}</summary>
         <ul tabIndex={-1}>{items.map(item=><li key={item.id} data-id={item.id}>
           <span>{item.title}</span>
-          <span>{item.groups.includes(target) ? '跳过' : move ? '移动' : '添加'}</span>
+          <span>{item.groups.includes(target) ? t.skip : move ? t.move : t.add}</span>
         </li>)}</ul>
       </details>
     </div>
@@ -248,20 +257,18 @@ export function Organizer({items,source,scopeName,index,apply,close,create,initi
         <RelationPath from={scopeName} to={index[target].name}/>
       </div>
       {summary && <div className="relation-brief">
-        {summary.start ? <><bdi>{summary.start}</bdi><span>→</span></> : move?'移动到':'添加到'}
+        {summary.start ? <><bdi>{summary.start}</bdi><span>→</span></> : move?t.moveTo:t.addTo}
         <bdi>{summary.end}</bdi>
       </div>}
       <div className="relation-impact">
-        <span>{action.reason || action.message}
-          {action.reason && action.skipped===items.length && ' · 跳过 '+items.length+' 项'}
-        </span>
+        <span>{impact(action,t)}</span>
         {summary && !(whole && visit) && pathButton}
       </div>
     </div>
     <div className="collection-footer">
-      <button className="plain" onClick={close}>取消</button>
+      <button className="plain" onClick={close}>{t.cancel}</button>
       <button className="action" disabled={!!action.reason} onClick={()=>apply(action)}>
-        {move?'确认移动':'确认添加'}
+        {move?t.confirmMove:t.confirmAdd}
       </button>
     </div>
   </CollectionDialog>
@@ -316,6 +323,7 @@ function collectionAt({x,y}:Point) {
 export function useResourceDrag({index,source,scopeName,apply,items,selection,reorder,locked}:Props & {
   items:Resource[],selection:Selection,reorder?:(from:number,to:number)=>void,locked:boolean
 }) {
+  const t=organizationMessages(useLocale())
   const [drag,setDrag]=useState<Drag>()
   const session=useRef<Session>(undefined)
   const pending=useRef<DndContextProps['onDragStart']>(undefined)
@@ -342,10 +350,10 @@ export function useResourceDrag({index,source,scopeName,apply,items,selection,re
     sensors:locked ? [] : sensors,autoScroll:false,
     accessibility:{
       restoreFocus:false,
-      screenReaderInstructions:{draggable:'可用 Alt 加上下方向键排序，或从菜单加入集合。'},
+      screenReaderInstructions:{draggable:t.dragHelp},
       announcements:{
-        onDragStart:()=>'开始拖动，按 Esc 取消',onDragOver:()=>undefined,
-        onDragEnd:()=>'拖动结束',onDragCancel:()=>'已取消拖动',
+        onDragStart:()=>t.dragStart,onDragOver:()=>undefined,
+        onDragEnd:()=>t.dragEnd,onDragCancel:()=>t.dragCancel,
       },
     },
     collisionDetection:({droppableContainers,pointerCoordinates})=>{
@@ -488,10 +496,10 @@ export function useResourceDrag({index,source,scopeName,apply,items,selection,re
     style={{left:Math.max(6,Math.min(innerWidth-286,Math.max(drag.edge+6,drag.x+16))),top,
       transform:`translateY(min(0px, calc(100dvh - ${top+8}px - 100%)))`}}>
     <SiteMark item={drag.items[0]}/>
-    <strong className="truncate">{drag.items.length===1?'1 项 · '+drag.items[0].title:'已选 '+drag.items.length+' 项'}</strong>
-    <RelationPath from={scopeName} to={action && index[action.target] ? index[action.target].name : canDrop?'拖到侧栏集合':'侧栏已隐藏'}/>
-    <p>{!canDrop ? '可从更多菜单加入集合' : action?.reason ? action.reason+(action.skipped===drag.items.length?' · 跳过 '+action.skipped+' 项':'') : action?.message || (drag.shift ? source ? '移动 · 松开 Shift 改为添加' : '当前范围不能移动' :
-      source ? '添加归属 · 按 Shift 移动' : '添加归属 · 保留原集合')}</p>
+    <strong className="truncate">{drag.items.length===1?formatMessage(t.oneItem,{name:drag.items[0].title}):formatMessage(t.selected,{count:drag.items.length})}</strong>
+    <RelationPath from={scopeName} to={action && index[action.target] ? index[action.target].name : canDrop?t.dropSidebar:t.hiddenSidebar}/>
+    <p>{!canDrop ? t.moreMenu : action ? impact(action,t) : (drag.shift ? source ? t.releaseShift : t.cannotMove :
+      source ? t.holdShift : t.keepSource)}</p>
   </div>
   const overlay=<DragOverlay dropAnimation={null} zIndex={105}
     style={{pointerEvents:'none',transform:'none',top:0,left:0,width:0,height:0}}>
@@ -503,8 +511,8 @@ export function useResourceDrag({index,source,scopeName,apply,items,selection,re
       <SiteMark item={sort.item}/>
       <div>
         <strong className="truncate">{displayRow(sort.item).title}</strong>
-        <small>{sort.from===sort.to ? '保持第 '+(sort.from+1)+' 位' :
-          '第 '+(sort.from+1)+' 位 → 第 '+(sort.to+1)+' 位'}</small>
+        <small>{sort.from===sort.to ? formatMessage(t.stay,{position:sort.from+1}) :
+          formatMessage(t.reorder,{from:sort.from+1,to:sort.to+1})}</small>
       </div>
       <span aria-hidden="true">{sort.to+1}</span>
     </div>}
@@ -513,9 +521,10 @@ export function useResourceDrag({index,source,scopeName,apply,items,selection,re
   return {context,capture,state,overlay,sort,dragging:!!drag}
 }
 
-export function UndoNotice({message,target,undo,expire,label='撤销',busy=false,accessible}:{
+export function UndoNotice({message,target,undo,expire,label,busy=false,accessible}:{
   message:string,target:string,undo:()=>void,expire:()=>void,label?:string,busy?:boolean,accessible?:string
 }) {
+  const t=organizationMessages(useLocale())
   const [paused,setPaused]=useState(false)
   const remaining=useRef(8000)
   useLayoutEffect(()=>{
@@ -534,6 +543,6 @@ export function UndoNotice({message,target,undo,expire,label='撤销',busy=false
       {message}
       {target && <span className="truncate" title={target}>{target}</span>}
     </div>
-    <button className="plain" disabled={busy} aria-label={accessible} onClick={undo}><Undo2 size={16}/>{label}</button>
+    <button className="plain" disabled={busy} aria-label={accessible} onClick={undo}><Undo2 size={16}/>{label ?? t.undo}</button>
   </div>
 }

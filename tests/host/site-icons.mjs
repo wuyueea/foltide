@@ -1,15 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFile, mkdtemp, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { env } from '../../tools/host.mjs'
 
 // Compile only the icon service in a private temporary project. There is no
 // network test route, mock DNS switch or debug credential on the actual host.
-test('01C · 站标逐跳校验、解码上限、确认时序和分库缓存（离线）',async ()=>{
+test('01C · 站标逐跳校验、解码上限、确认时序和分库缓存（离线）',async t=>{
   const cwd = await mkdtemp(join(tmpdir(),'foltide-icons-'))
+  t.after(() => rm(cwd, { recursive:true, force:true, maxRetries:5 }))
   for (const file of ['SiteIconDownload.cs','SiteIconPng.cs','SiteIcons.cs'])
     await copyFile(new URL('../../apps/host/'+file,import.meta.url),join(cwd,file))
   await copyFile(new URL('./SiteIconsOffline.cs',import.meta.url),join(cwd,'Program.cs'))

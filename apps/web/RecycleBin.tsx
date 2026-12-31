@@ -1,9 +1,11 @@
+import { formatMessage, plural, useLocale, type Locale } from '../../packages/ui/i18n'
+import { trashCount, trashMessages } from './trashMessages'
 import { Modal } from '../../packages/ui/Modal'
 import { Inspector } from './DetailSplit'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, Clock3, Copy, Folder, RotateCcw, Tag, Trash2, Undo2, X } from 'lucide-react'
 import type { Item } from './editing'
-import { displayRow } from './address'
+import { displayRow } from '../../packages/ui/address'
 import { icons, type IconId } from '../../packages/ui/collectionIcons'
 import { singleEnter } from '../../packages/ui/activation'
 import type { DeletePlan, RecycleCollection, RecycleTag, RecycleResource } from './deletion'
@@ -24,8 +26,9 @@ function ObjectIcon({item,size=19}:{item:{icon:string,color:string}|{name:string
   return <Glyph size={size} className="collection-mark" data-color={item.color}/>
 }
 
-function detailDate(value:string) {
+function detailDate(value:string,locale:Locale) {
   const date = new Date(value)
+  if (locale==='en') return date.toLocaleString(locale,{dateStyle:'medium',timeStyle:'short'})
   const digits = (n:number)=>String(n).padStart(2,'0')
   return date.getFullYear()+'-'+digits(date.getMonth()+1)+'-'+digits(date.getDate())+' '+digits(date.getHours())+':'+digits(date.getMinutes())
 }
@@ -36,6 +39,7 @@ function BinSite({item}:{item:Item}) {
 }
 
 function BinAddress({item}:{item:RecycleResource}) {
+  const t=trashMessages(useLocale())
   const [copied,setCopied] = useState(0)
   const [failed,setFailed] = useState(false)
   const attempt = useRef(0)
@@ -60,40 +64,42 @@ function BinAddress({item}:{item:RecycleResource}) {
   return <>
     <div className="bin-address">
       <bdi dir="ltr">{displayRow({...item,host:item.url}).address}</bdi>
-      <button aria-label="复制地址" title={copied?'已复制':'复制地址'} onKeyDown={singleEnter} onClick={copy}>
+      <button aria-label={t.copy} title={copied?t.copied:t.copy} onKeyDown={singleEnter} onClick={copy}>
         {copied?<Check size={16}/>:<Copy size={15}/>}
       </button>
     </div>
-    {failed && <p role="alert">未能复制地址</p>}
+    {failed && <p role="alert">{t.copyFailed}</p>}
   </>
 }
 
 function ResourceFields({item,occupied}:{item:RecycleResource,occupied:boolean}) {
+  const t=trashMessages(useLocale())
   const {collections,tags,inbox,pinPosition,pinned}=item.relations
   const groups=collections.filter(group=>group.lifecycle==='active')
   const labels=tags.filter(tag=>tag.lifecycle==='active')
   const removed=[...collections.filter(group=>group.lifecycle==='deleted').map(group=>group.name),
     ...tags.filter(tag=>tag.lifecycle==='deleted').map(tag=>'#'+tag.name)]
   return <>
-    <div><dt>原集合</dt><dd>{groups.length?groups.map(group=>
-      <span className="bin-related" key={group.id}><ObjectIcon item={group} size={15}/>{group.name}</span>):'无'}</dd></div>
-    <div><dt>原标签</dt><dd>{labels.length?labels.map(tag=>
-      <span className="bin-related" key={tag.id}><i>#</i>{tag.name}</span>):'无'}</dd></div>
-    {!!removed.length && <div><dt>已移除</dt><dd>{removed.join('、')}</dd></div>}
-    <div><dt>收集箱</dt><dd>{inbox?'是':'否'}</dd></div>
-    <div><dt>固定位置</dt><dd>{pinned?'第 '+pinPosition+' 位'+(occupied?' · 已占用':''):'未固定'}</dd></div>
-    {item.note && <div><dt>备注</dt><dd>{item.note}</dd></div>}
+    <div><dt>{t.originalCollections}</dt><dd>{groups.length?groups.map(group=>
+      <span className="bin-related" key={group.id}><ObjectIcon item={group} size={15}/>{group.name}</span>):t.none}</dd></div>
+    <div><dt>{t.originalTags}</dt><dd>{labels.length?labels.map(tag=>
+      <span className="bin-related" key={tag.id}><i>#</i>{tag.name}</span>):t.none}</dd></div>
+    {!!removed.length && <div><dt>{t.removed}</dt><dd>{removed.join(t.separator)}</dd></div>}
+    <div><dt>{t.inbox}</dt><dd>{inbox?t.yes:t.no}</dd></div>
+    <div><dt>{t.pinPosition}</dt><dd>{pinned?formatMessage(t.position,{position:pinPosition!})+(occupied?' · '+t.occupied:''):t.unpinned}</dd></div>
+    {item.note && <div><dt>{t.note}</dt><dd>{item.note}</dd></div>}
   </>
 }
 
 function ObjectFields({item,active,deleted}:{item:DeletedObject,active:Item[],deleted:RecycleResource[]}) {
+  const t=trashMessages(useLocale())
   const ids = new Set(item.resources)
   function members(label:string,items:Item[]) {
     const matches = items.filter(resource=>ids.has(resource.id))
     return <div><dt>{label} · {matches.length}</dt><dd>{matches.length ? matches.map(resource=>
-      <div className="bin-association" key={resource.id}><BinSite item={resource}/></div>) : '无'}</dd></div>
+      <div className="bin-association" key={resource.id}><BinSite item={resource}/></div>) : t.none}</dd></div>
   }
-  return <>{members('关联资源',active)}{members('已删除',deleted)}</>
+  return <>{members(t.linked,active)}{members(t.deleted,deleted)}</>
 }
 
 export function RecycleDetail({narrow,item,active,deleted,occupied,retention,close,restore,purge,blocked,busy,suspended}:{
@@ -101,27 +107,29 @@ export function RecycleDetail({narrow,item,active,deleted,occupied,retention,clo
   close:()=>void,restore:(origin:HTMLElement)=>void,purge:()=>void,blocked:boolean,busy:boolean,suspended:boolean
 }) {
   const resource = 'relations' in item
-  const kind = resource?'资源':'icon' in item?'集合':'标签'
+  const locale=useLocale()
+  const t=trashMessages(locale)
+  const kind = resource?t.resource:'icon' in item?t.collection:t.tag
   const expired = Number(retention)>0 && Date.parse(item.deletedAt)<=Date.now()-Number(retention)*86400000
   const content = <>
-    <header><strong>{kind}详情</strong>
-      <button aria-label="关闭详情" onKeyDown={singleEnter} onClick={close}><X size={17}/></button>
+    <header><strong>{formatMessage(t.details,{kind})}</strong>
+      <button data-close-detail aria-label={t.closeDetails} onKeyDown={singleEnter} onClick={close}><X size={17}/></button>
     </header>
     <div className="bin-detail-body">
       <h2>{resource ? <BinSite item={item}/> : <>
         {'icon' in item?<ObjectIcon item={item} size={17}/>:<i>#</i>}<span>{item.name}</span></>}</h2>
       {resource && <BinAddress item={item}/>}
       <dl>
-        <div><dt>删除时间</dt><dd><time dateTime={item.deletedAt}>{detailDate(item.deletedAt)}</time>
-          {expired && <span className="bin-expired"> 已超期</span>}</dd></div>
+        <div><dt>{t.deletedAt}</dt><dd><time dateTime={item.deletedAt}>{detailDate(item.deletedAt,locale)}</time>
+          {expired && <span className="bin-expired"> {t.expired}</span>}</dd></div>
         {resource?<ResourceFields item={item} occupied={occupied}/>:
           <ObjectFields item={item} active={active} deleted={deleted}/>}
       </dl>
     </div>
     <footer>
-      <button className="bin-danger" disabled={blocked} onKeyDown={singleEnter} onClick={purge}><Trash2 size={15}/>永久删除</button>
+      <button className="bin-danger" disabled={blocked} onKeyDown={singleEnter} onClick={purge}><Trash2 size={15}/>{t.purge}</button>
       <button className="bin-restore" disabled={busy} onKeyDown={singleEnter} onClick={event=>restore(event.currentTarget)}>
-        <RotateCcw size={15}/>恢复
+        <RotateCcw size={15}/>{t.restore}
       </button>
     </footer>
   </>
@@ -131,7 +139,6 @@ export function RecycleDetail({narrow,item,active,deleted,occupied,retention,clo
 type BinRows = ReturnType<typeof search>
 type BinItem = DeletedObject | RecycleResource
 const objectTypes = {resources:'resource',collections:'collection',tags:'tag'} as const
-const labels = {resources:'资源',collections:'集合',tags:'标签'}
 
 export function recycleRows(recycle:BinState,type:RecycleType,query:string,resourceRows:BinRows):BinRows {
   if (type==='resources') {
@@ -160,6 +167,9 @@ type BinProps = Omit<BinState,'counts'> & {
 }
 
 export function RecycleBin(props:BinProps) {
+  const locale=useLocale()
+  const t=trashMessages(locale)
+  const typeName=t[props.type].toLocaleLowerCase(locale)
   const {type,onType,retention,current,counts,collections,tags,resources,query,onView,onRestore,restoreBusy,
     purge,purgeBlocked,rows,selection,listRef,density,clearSearch}=props
   const {batch,selected,lastRow}=selection
@@ -200,11 +210,11 @@ export function RecycleBin(props:BinProps) {
   function membership({collections,tags}:RecycleResource['relations']) {
     const first=collections[0]
     return <>
-      <span className="bin-relations" title={collections.map(item=>item.name).join('、')}>
+      <span className="bin-relations" title={collections.map(item=>item.name).join(t.separator)}>
         {first ? <><ObjectIcon item={first} size={15}/><span className="truncate">{highlight(first.name)}</span></> : '—'}
         {collections.length>1 && <span>+{collections.length-1}</span>}
       </span>
-      <span className="bin-relations bin-tags" title={tags.map(item=>item.name).join('、')}>
+      <span className="bin-relations bin-tags" title={tags.map(item=>item.name).join(t.separator)}>
         {tags.slice(0,2).map(tag=><span key={tag.id} className="truncate"><b>#</b>{highlight(tag.name)}</span>)}
         {tags.length>2 && <span>+{tags.length-2}</span>}
       </span>
@@ -224,8 +234,8 @@ export function RecycleBin(props:BinProps) {
     function openMenu(event:React.MouseEvent|React.KeyboardEvent) {
       const origin=event.currentTarget as HTMLElement
       const actions=menu.controls([
-        {label:'恢复',icon:<Undo2/>,disabled:restoreDisabled,run:()=>onRestore(ids,type,origin)},
-        {label:'永久删除',icon:<Trash2/>,danger:true,disabled:purgeBlocked,run:()=>purge(target)},
+        {label:t.restore,icon:<Undo2/>,disabled:restoreDisabled,run:()=>onRestore(ids,type,origin)},
+        {label:t.purge,icon:<Trash2/>,danger:true,disabled:purgeBlocked,run:()=>purge(target)},
       ],()=>{})
       if ('key' in event) actions.onKeyDown(event)
       else actions.onContextMenu(event)
@@ -235,16 +245,17 @@ export function RecycleBin(props:BinProps) {
     const today = new Date()
     const yesterday = new Date(today.getFullYear(),today.getMonth(),today.getDate()-1)
     const digits = (value:number)=>String(value).padStart(2,'0')
-    const day = date.toDateString()===today.toDateString()?'今天':date.toDateString()===yesterday.toDateString()?'昨天':
+    const day = date.toDateString()===today.toDateString()?t.today:date.toDateString()===yesterday.toDateString()?t.yesterday:
+      locale==='en' ? date.toLocaleDateString(locale,{month:'short',day:'numeric'}) :
       digits(date.getMonth()+1)+'-'+digits(date.getDate())
     return <div key={identity(item)} role="listitem" className={'bin-row '+(isResource?'resource':'recycle-object')}
       data-id={row.id} data-original-id={item.deleteOperationId} data-version={item.version}
       data-current={row.id===current} data-checked={checked} data-density={density}
       onFocus={()=>{if (active!==row.id) setActive(row.id)}}
       onKeyDown={singleEnter}>
-      <input type="checkbox" aria-label={'选择 '+row.title} checked={checked} tabIndex={-1} readOnly onContextMenu={openMenu}
+      <input type="checkbox" aria-label={t.select+' '+row.title} checked={checked} tabIndex={-1} readOnly onContextMenu={openMenu}
         onClick={event=>select(event.currentTarget,event.shiftKey,event.ctrlKey || event.metaKey)}/>
-      <button type="button" className={'view'+(isResource?'':' object-view')} aria-label={'查看 '+row.title}
+      <button type="button" className={'view'+(isResource?'':' object-view')} aria-label={t.view+' '+row.title}
         tabIndex={row.id===tabStop?0:-1} aria-current={row.id===current}
         onContextMenu={openMenu} onKeyDown={event=>{
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode===229) return
@@ -270,18 +281,18 @@ export function RecycleBin(props:BinProps) {
         {isResource && <bdi dir="ltr" className="truncate">{highlight(item.url)}</bdi>}
       </span>
       {isResource ? membership(item.relations) :
-        <span className="bin-relations">{item.activeResourceCount} 项
-          {item.resourceCount>item.activeResourceCount && <small className="truncate">另有 {item.resourceCount-item.activeResourceCount} 项已删除</small>}
+        <span className="bin-relations">{trashCount(locale,item.activeResourceCount)}
+          {item.resourceCount>item.activeResourceCount && <small className="truncate">{formatMessage(t.alsoDeleted,{count:item.resourceCount-item.activeResourceCount})}</small>}
         </span>}
-      <time dateTime={item.deletedAt} title={date.toLocaleString('zh-CN')}>
-        {expired(item) && <span>已超期</span>}
+      <time dateTime={item.deletedAt} title={date.toLocaleString(locale)}>
+        {expired(item) && <span>{t.expired}</span>}
         <span>{day} {digits(date.getHours())}:{digits(date.getMinutes())}</span>
       </time>
       {!batch && <div className="bin-actions">
-        <button className="plain" title="恢复" aria-label={'恢复 '+row.title} disabled={restoreBusy} onContextMenu={openMenu}
+        <button className="plain" title={t.restore} aria-label={t.restore+' '+row.title} disabled={restoreBusy} onContextMenu={openMenu}
           tabIndex={row.id===tabStop?0:-1}
           onClick={event=>onRestore([row.id],type,event.currentTarget)}><Undo2 size={17}/></button>
-        <button className="plain" title="永久删除" aria-label={'永久删除 '+row.title} disabled={purgeBlocked} onContextMenu={openMenu}
+        <button className="plain" title={t.purge} aria-label={t.purge+' '+row.title} disabled={purgeBlocked} onContextMenu={openMenu}
           tabIndex={row.id===tabStop?0:-1}
           onClick={()=>purge(target)}><Trash2 size={17}/></button>
       </div>}
@@ -289,7 +300,7 @@ export function RecycleBin(props:BinProps) {
   }
   return <>
     <div className="bin-bar">
-      <div className="bin-tabs" role="tablist" aria-label="回收站类型">
+      <div className="bin-tabs" role="tablist" aria-label={t.types}>
         {choices.map((value,index)=><button key={value} role="tab" aria-selected={type===value} disabled={!!batch}
           tabIndex={type===value?0:-1} ref={element=>{tabRefs.current[value]=element}}
           onClick={()=>onType(value)} onKeyDown={event=>{
@@ -301,19 +312,20 @@ export function RecycleBin(props:BinProps) {
             const tab=choices[(next+choices.length)%choices.length]
             onType(tab)
             tabRefs.current[tab]?.focus()
-          }}>{labels[value]} <span>{counts[value]}</span></button>)}
+          }}>{t[value]} <span>{counts[value]}</span></button>)}
       </div>
       <div className="bin-clean">
-        <button className="plain recycle-policy" title="在设置中调整保留期限" aria-label="调整保留期限"
+        <button className="plain recycle-policy" title={t.retentionTitle} aria-label={t.retentionLabel}
           disabled={!!batch || !props.openSettings} onClick={props.openSettings} onKeyDown={singleEnter}>
-          <Clock3 size={14}/>{!retention?'保留期限待核对':retention==='forever'?'长期保留':'保留 '+days+' 天'}<span> · 手动清理</span>
+          <Clock3 size={14}/>{!retention?t.retentionPending:retention==='forever'?t.forever:
+            formatMessage(plural(locale,days,t.keepDay,t.keepDays),{count:days})}<span> · {t.manual}</span>
         </button>
         {retention!=='forever' && <button className="plain" onKeyDown={singleEnter}
           disabled={purgeBlocked || !!batch || !expiredCount} onClick={()=>purge({mode:'expired',retentionDays:days})}
-          title="清理全部类型的超期项">清理超期项{expiredCount>0 && <span>{expiredCount}</span>}</button>}
+          title={t.clearAllExpired}>{t.clearExpired}{expiredCount>0 && <span>{expiredCount}</span>}</button>}
       </div>
     </div>
-    <div className="rows bin-list" role="list" aria-label={'已删除'+labels[type]} ref={listRef} onKeyDown={event=>{
+    <div className="rows bin-list" role="list" aria-label={formatMessage(t.deletedList,{type:typeName})} ref={listRef} onKeyDown={event=>{
       if ((event.ctrlKey || event.metaKey) && event.key==='a' && !event.nativeEvent.isComposing) {
         event.preventDefault()
         event.stopPropagation()
@@ -322,28 +334,30 @@ export function RecycleBin(props:BinProps) {
     }}>{rows.map(renderRow)}</div>
     {!rows.length && <div className="empty-result">
       <Trash2 size={24} aria-hidden="true"/>
-      <p role="status">{query.trim()?'回收站搜索无命中':total?'没有已删除的'+labels[type]:'回收站为空'}</p>
-      {query.trim() && <button className="plain" onKeyDown={singleEnter} onClick={clearSearch}>清空搜索</button>}
-      {!query.trim() && !total && props.openLibrary && <button className="plain" onKeyDown={singleEnter} onClick={props.openLibrary}>查看资源库</button>}
+      <p role="status">{query.trim()?t.noMatches:total?formatMessage(t.noDeleted,{type:typeName}):t.empty}</p>
+      {query.trim() && <button className="plain" onKeyDown={singleEnter} onClick={clearSearch}>{t.clearSearch}</button>}
+      {!query.trim() && !total && props.openLibrary && <button className="plain" onKeyDown={singleEnter} onClick={props.openLibrary}>{t.openLibrary}</button>}
     </div>}
     {menu.node}
   </>
 }
 
-export function DeletePreviewDialog({plan,onCancel,onConfirm,busy,action}:{plan:DeletePlan,onCancel:()=>void,onConfirm:()=>void,busy:boolean,action?:string}) {
-  const label=plan.objectType==='resource'?'资源':plan.objectType==='collection'?'集合':'标签'
-  const promise=plan.objectType==='resource' ? '移入回收站后仍占用原地址，可使用短时撤销。' : '仅停用关联，不会删除资源。'
-  return <Modal className="destination" title="确认移至回收站" close={busy || plan.unknown ? undefined : onCancel}>
-    <h2>移至回收站</h2>
-    <p>对象类型：{label} · 共 {plan.targetIds.length} 项</p>
-    {plan.targetIds.length===1 && <p>对象：{plan.targetNames?.[0] ?? plan.targetIds[0]}</p>}
-    {plan.unknown && <p role="alert">{action==='重新读取' ? '已收到回执，列表核验失败' :
-      action==='按原操作号重试' ? '未查到回执，可按原操作号重试' : '删除结果待核对'}</p>}
-    <p>将停用 {plan.changes.length} 条关联。</p>
+export function DeletePreviewDialog({plan,onCancel,onConfirm,busy,action}:{plan:DeletePlan,onCancel:()=>void,onConfirm:()=>void,busy:boolean,action?:'readAgain'|'tryOriginal'|'checkRetry'}) {
+  const locale=useLocale()
+  const t=trashMessages(locale)
+  const label=t[plan.objectType]
+  const promise=plan.objectType==='resource' ? t.retainedUrl : t.retainedResources
+  return <Modal className="destination" title={t.confirmMove} close={busy || plan.unknown ? undefined : onCancel}>
+    <h2>{t.moveToTrash}</h2>
+    <p>{formatMessage(t.deleteType,{type:label,count:trashCount(locale,plan.targetIds.length)})}</p>
+    {plan.targetIds.length===1 && <p>{formatMessage(t.deleteTarget,{name:plan.targetNames?.[0] ?? plan.targetIds[0]})}</p>}
+    {plan.unknown && <p role="alert">{action==='readAgain' ? t.unreadable :
+      action==='tryOriginal' ? t.missingReceipt : t.deletePending}</p>}
+    <p>{formatMessage(plural(locale,plan.changes.length,t.deactivateLink,t.deactivateLinks),{count:plan.changes.length})}</p>
     <p className="subtle">{promise}</p>
     <div className="flex justify-end gap-2">
-      <button className="plain" disabled={busy || plan.unknown} onKeyDown={singleEnter} onClick={onCancel}>取消</button>
-      <button className="action" disabled={busy} onKeyDown={singleEnter} onClick={onConfirm}>{busy?'正在处理…':action ?? '确认移至回收站'}</button>
+      <button className="plain" disabled={busy || plan.unknown} onKeyDown={singleEnter} onClick={onCancel}>{t.cancel}</button>
+      <button className="action" disabled={busy} onKeyDown={singleEnter} onClick={onConfirm}>{busy?t.processing:action ? t[action] : t.confirmMove}</button>
     </div>
   </Modal>
 }

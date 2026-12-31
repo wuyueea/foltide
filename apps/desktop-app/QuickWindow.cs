@@ -20,7 +20,7 @@ sealed partial class QuickWindow : Form
     readonly System.Windows.Forms.Timer resizeTimer=new() {Interval=15};
     Task? startup;
     CoreWebView2Environment? environment;
-    string? unavailable;
+    DesktopMessage? unavailable;
     nint previous;
     int widthLimit,heightLimit,maxHeight=690,desiredHeight=382;
     int fromHeight;
@@ -35,7 +35,7 @@ sealed partial class QuickWindow : Form
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Foltide.WebView2",
                 Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(dataDirectory.ToUpperInvariant())))[..16])
             : Path.Combine(Path.GetTempPath(),"foltide-wv2-"+Guid.NewGuid().ToString("N"));
-        Text="Foltide · 快捷收藏";
+        Text="Foltide";
         FormBorderStyle=FormBorderStyle.None;
         MaximizeBox=MinimizeBox=false;
         StartPosition=FormStartPosition.Manual;
@@ -96,11 +96,11 @@ sealed partial class QuickWindow : Form
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            unavailable="快捷收藏需要 Microsoft Edge WebView2 运行时。请安装 Evergreen 运行时并重新启动 Foltide。";
+            unavailable=DesktopLocale.MissingRuntime;
         }
         catch (Exception)
         {
-            unavailable="无法加载快捷收藏。请检查 quick 目录、WebView2 运行时和缓存目录权限，然后重启 Foltide。";
+            unavailable=DesktopLocale.LoadError;
         }
     }
 
@@ -120,6 +120,7 @@ sealed partial class QuickWindow : Form
 
     public void Apply(DesktopPreferences prefs)
     {
+        Text="Foltide · "+DesktopLocale.QuickCollect.Text;
         clipboardEnabled=prefs.QuickClipboard;
         theme=Palette.Mode(prefs);
         BackColor=view.DefaultBackgroundColor=Palette.Colors(theme)["card"];
@@ -159,7 +160,7 @@ sealed partial class QuickWindow : Form
         await Prewarm();
         if (unavailable!=null)
         {
-            if (integrate) MessageBox.Show(unavailable,"Foltide",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            if (integrate) MessageBox.Show(unavailable.Value.Text,"Foltide",MessageBoxButtons.OK,MessageBoxIcon.Information);
             return;
         }
         if (!Visible)
@@ -171,7 +172,7 @@ sealed partial class QuickWindow : Form
                     var value=Clipboard.GetText().Trim();
                     if (value.Length<=2048 && ResourceAddress.Parse(value)!=null) Edit("url",value);
                 }
-                catch (ExternalException) {SetMessage("failed","剪贴板暂时不可用，请手动输入网址。");}
+                catch (ExternalException) {SetMessage("failed",DesktopLocale.ClipboardError);}
             }
             var area=Screen.FromHandle(previous).WorkingArea;
             Location=new(area.Left+(area.Width-Width)/2,area.Top+(area.Height-Height)/2);

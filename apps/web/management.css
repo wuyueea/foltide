@@ -96,7 +96,7 @@
 .merge-dialog label span { min-width:0; overflow-wrap:anywhere }
 .merge-dialog .collection-fields p { text-wrap:balance }
 .merge-dialog .merge-summary { color:var(--secondary) }
-.merge-dialog .merge-summary span { white-space:nowrap }
+.merge-dialog .merge-summary span { display:inline-block; max-width:100% }
 .merge-dialog strong { color:var(--ring) }
 @media (max-width:530px) {
   .tag-controls { gap:2px }

@@ -373,6 +373,7 @@ test('F1-A · 网址回车、完整收藏、同址放弃不覆盖和重启读回
 
   const restarted = await library(t,first.id,false)
   assert.notEqual(first.profile,restarted.profile)
+  assert.notEqual(first.context,restarted.context)
   const snapshot = await (await restarted.initial).json()
   const item = snapshot.items.find(item=>item.id===id)
   assert.equal(item.url,address)

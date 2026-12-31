@@ -25,7 +25,7 @@ export default defineConfig({
     strictPort: true,
     cors: false,
     fs: {
-      allow: ['.', ...['packages', 'node_modules', 'apps/web/address.ts', 'apps/web/tagInput.ts']
+      allow: ['.', ...['packages', 'licenses', 'node_modules']
         .map(path => workspace + '/' + path)],
       deny: ['.env', '.env.*', '*.{crt,pem,key}', '**/.git/**', '**/.local/**'],
     },

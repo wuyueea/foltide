@@ -1,14 +1,25 @@
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Globe } from 'lucide-react'
+import { Check, Globe, Image, LoaderCircle, RefreshCw } from 'lucide-react'
 import { analyzeSiteIcon } from '../../../packages/ui/siteContrast'
-import { address } from '../../web/address'
-import type { State } from './bridge'
+import { address } from '../../../packages/ui/address'
+import { send, type State } from './bridge'
+import { useQuickMessages } from './messages'
+
+export function IconAction({state:s}:{state:State}) {
+  const m=useQuickMessages()
+  const label=s.iconState==='idle' ? s.image?m.updateIcon:m.getIcon : m[s.iconState]
+  return <button id="getIcon" title={label} aria-label={label} disabled={!s.iconEnabled} onClick={()=>send({type:'icon'})}>
+    {s.iconState==='fetching'?<LoaderCircle className="spin" size={14}/>:s.iconState==='updated'?<Check size={14}/>:
+      s.image?<RefreshCw size={13}/>:<Image size={14}/>}
+    <span>{label}</span>
+  </button>
+}
 
 function ImageMark({src,theme}:{src:string,theme:State['theme']}) {
   const [contrast,setContrast]=useState<ReturnType<typeof analyzeSiteIcon>>()
-  const backing=contrast?.[theme] ? (theme==='dark'?'light':'dark') : 'none'
-  return <span className="site-slot" data-backing={backing}>
+  const backing=!contrast?.[theme] ? 'none' : contrast.fullBleed ? 'outline' : theme==='dark' ? 'light' : 'dark'
+  return <span className="site-slot" data-backing={backing} data-full-bleed={contrast?.fullBleed}>
     <img alt="" src={src} onLoad={e=>flushSync(()=>setContrast(analyzeSiteIcon(e.currentTarget,src)))}/>
   </span>
 }

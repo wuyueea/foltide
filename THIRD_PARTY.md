@@ -22,7 +22,7 @@ Use or redistribution of the bundled Microsoft runtime components requires agree
 
 ## 界面 / Interface
 
-- Web and quick-window dependency notices, including React, are in `web/.vite/license.md` and `quick/.vite/license.md`.
+- Web and quick-window dependency notices, including React, Base UI, Sonner, dnd kit, react-resizable-panels, and AutoAnimate, are generated in `web/.vite/license.md` and `quick/.vite/license.md`.
 - Tailwind CSS 4.3.5 (MIT) provides base styles. Its license is in `licenses/Tailwind-LICENSE.txt`.
-- Geist (SIL OFL 1.1), Lucide (ISC and MIT) and Tabler Icons (MIT) notices are in `licenses/Geist-LICENSE.txt`, `licenses/Lucide-LICENSE.txt` and `licenses/tabler-license.txt`. The source tree keeps them in `apps/browser-extension/` and `packages/design/`.
-- [Foltide v0.1.0 source and build instructions](https://github.com/wuyueea/foltide/tree/v0.1.0) include the build tools, dependency lockfiles and source for the desktop app, local host, web interface and extension.
+- Geist (SIL OFL 1.1), Lucide (ISC and MIT) and Tabler Icons (MIT) notices are in `licenses/Geist-LICENSE.txt`, `licenses/Lucide-LICENSE.txt` and `licenses/tabler-license.txt`. The source tree keeps all static third-party notices in `licenses/`.
+- [Foltide source and build instructions](https://github.com/wuyueea/foltide) include the build tools, dependency lockfiles and source for the desktop app, local host, web interface and extension.

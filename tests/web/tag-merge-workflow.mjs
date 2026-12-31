@@ -9,40 +9,38 @@ const manager=page=>page.getByRole('dialog',{name:'管理标签'})
 
 async function fixture(t) {
   const id=crypto.randomUUID()
-  const setup=await startHost(id,true)
-  const ids=[]
-  const tags=[]
-  try {
-    let token=setup.ticket
-    async function post(path,body) {
-      const response=await fetch(setup.origin+'/api/'+path,{method:'POST',
-        headers:{Origin:setup.origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},
-        body:JSON.stringify(body)})
-      assert.equal(response.status,200,path)
-      return response.json()
-    }
-    token=(await post('session',{})).token
-    for (const name of ['细雨','薄雾','溪流']) {
-      const {item}=await post('save',{op:crypto.randomUUID(),url:'https://lake.example/风景?主题='+name+'#插图'})
-      ids.push(item.id)
-      const {tag}=await post('organize',{kind:'create-tag',op:crypto.randomUUID(),name})
-      tags.push(tag)
-    }
-    for (const [i,tag] of tags.entries()) {
-      const command={kind:'tag',tagId:tag.id,resourceIds:ids.slice(i,i+2)}
-      const {preview}=await post('preview-organize',command)
-      await post('organize',{...command,preview,op:crypto.randomUUID()})
-    }
-  } finally { await setup.stop() }
-  const host=await startHost(id)
-  const browser=await openLibrary(host,true).catch(async error=>{ await host.stop(); throw error })
+  const host=await startHost(id,true)
+  let browser
   let stopped=false
   async function stop() {
     if (stopped) return
     stopped=true
-    try { await browser.close() } finally { await host.stop() }
+    try { await browser?.close() } finally { await host.stop() }
   }
   t.after(stop)
+  const ids=[]
+  const tags=[]
+  let token=host.ticket
+  async function post(path,body) {
+    const response=await fetch(host.origin+'/api/'+path,{method:'POST',
+      headers:{Origin:host.origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify(body)})
+    assert.equal(response.status,200,path)
+    return response.json()
+  }
+  token=(await post('session',{})).token
+  for (const name of ['细雨','薄雾','溪流']) {
+    const {item}=await post('save',{op:crypto.randomUUID(),url:'https://lake.example/风景?主题='+name+'#插图'})
+    ids.push(item.id)
+    const {tag}=await post('organize',{kind:'create-tag',op:crypto.randomUUID(),name})
+    tags.push(tag)
+  }
+  for (const [i,tag] of tags.entries()) {
+    const command={kind:'tag',tagId:tag.id,resourceIds:ids.slice(i,i+2)}
+    const {preview}=await post('preview-organize',command)
+    await post('organize',{...command,preview,op:crypto.randomUUID()})
+  }
+  browser=await openLibrary(host,true,undefined,{token})
   const {page}=browser
   page.setDefaultTimeout(8000)
   await page.locator('main .resource').first().waitFor()

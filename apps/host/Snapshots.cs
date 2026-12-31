@@ -141,7 +141,7 @@ sealed partial class Library
         {
             var parts = file.Name.Split('.');
             if (parts.Length != 3 || !Guid.TryParseExact(parts[0],"N",out _) ||
-                parts[1] is not ("manual" or "pre-import" or "pre-restore" or "pre-purge") ||
+                parts[1] is not ("manual" or "pre-import" or "pre-restore" or "pre-purge" or "pre-mcp") ||
                 file.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             yield return new(parts[0],file.CreationTimeUtc,parts[1],file.Length);
         }
@@ -240,7 +240,7 @@ sealed partial class Library
         lock (gate)
         {
             var snapshot = SnapshotList().SingleOrDefault(x=>x.Id==request.Id);
-            if (snapshot == null) return Results.BadRequest(new {error="找不到本地快照。"});
+            if (snapshot == null) return Results.BadRequest(new {error="找不到本地快照。",errorCode="snapshots.not_found"});
             var temp = StagingPath();
             try
             {
@@ -251,7 +251,7 @@ sealed partial class Library
                 try { counts = VerifyCopy(temp); }
                 catch (Exception e) when (InvalidCopy(e))
                 {
-                    return Results.BadRequest(new {error="快照完整性校验失败。"});
+                    return Results.BadRequest(new {error="快照完整性校验失败。",errorCode="snapshots.integrity_failed"});
                 }
                 var currentCounts = Counts(db);
                 var preview = ReplacementPlan(snapshot.Id,digest,currentCounts);

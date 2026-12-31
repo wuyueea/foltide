@@ -4,9 +4,9 @@ import { request } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dev, startHost } from '../../tools/host.mjs'
-import { sameAddress } from '../../apps/web/address.ts'
+import { sameAddress } from '../../packages/ui/address.ts'
 
 const file = id => join(dev,'tests',id,'library.sqlite3')
 
@@ -41,6 +41,20 @@ async function connect(t, id = crypto.randomUUID(), create = true) {
 test('A · 启动授权换取会话后读取真实空库', async t => {
   const host = await connect(t)
   assert.deepEqual(await host.list(),[])
+})
+
+test('R2-2a · 创建时不能覆盖遗留偏好，写入失败不得留下缺版本的新库',async t=>{
+  const id = crypto.randomUUID()
+  const dir = join(dev,'tests',id)
+  await mkdir(dir,{recursive:true})
+  const prefs = join(dir,'preferences.json')
+  await writeFile(prefs,'{"theme":"dark"}')
+  await assert.rejects(async ()=>{
+    const host = await startHost(id,true)
+    t.after(()=>host.stop())
+  })
+  assert.equal(await readFile(prefs,'utf8'),'{"theme":"dark"}')
+  assert.deepEqual((await readdir(dir)).sort(),['instance.lock','preferences.json'])
 })
 
 const link = 'https://Sail.example:443/A%2fb?ref=one&ref=two#Intro'
@@ -190,6 +204,9 @@ test('01C · 碰撞的旧键不改写、不任选目标，历史回执仍可重�
   }
   assert.deepEqual(await save(host,chinese,first.op),first)
   assert.equal((await save(host,serialized,op)).item.id,id)
+  const html = '<A HREF="'+serialized+'">示例</A>'
+  const report = await (await post(host,'import-bookmarks/preview',host.token,{html,mapFolders:false})).json()
+  assert.equal(report.invalid[0].reasonCode,'bookmarks.ambiguous_address')
   assert.equal((await host.list()).length,2)
   await host.stop()
   const verify = new DatabaseSync(file(init.id),{readOnly:true})
@@ -211,6 +228,7 @@ test('01C · 编码写法同样命中回收站占用和导入预览',async t=>{
     .map(url=>'<A HREF="'+url+'">示例</A>').join('')
   const report = await (await post(host,'import-bookmarks/preview',host.token,{html,mapFolders:false})).json()
   assert.equal(report.inRecycleBin.length,1)
+  assert.equal(report.inRecycleBin[0].reasonCode,'bookmarks.in_recycle_bin')
   assert.equal(report.duplicates.length,2)
   assert.equal(report.newItems.length,1)
 })

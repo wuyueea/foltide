@@ -1,13 +1,14 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
-import {access,copyFile,mkdtemp,rm,writeFile,readFile,readdir} from 'node:fs/promises'
+import {access,copyFile,mkdir,mkdtemp,rm,writeFile,readFile,readdir} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {tmpdir} from 'node:os'
 import {basename,dirname,join,resolve} from 'node:path'
 import {createInterface} from 'node:readline'
 import {crc32,deflateSync} from 'node:zlib'
-import {env} from '../../tools/host.mjs'
+import {dev,env,startHost} from '../../tools/host.mjs'
+import {seedLegacyCollections} from '../support/legacy-collections.mjs'
 import {findLibraryIcons,icons} from '../../packages/ui/collectionIcons.ts'
 
 const desktopRoot='apps/desktop-app'
@@ -84,6 +85,26 @@ test('W1 · CSP、虚拟主机和受限桥不允许快捷窗直连宿主',async(
   assert.doesNotMatch(shell,/\bsecret\b|DefaultRequestHeaders|\.BaseAddress\b|\bHttpClient\b|AddHostObjectToScript/i)
 })
 
+function defaultBuild() {
+  return {build:resolve(process.env.FOLTIDE_QUICK_BUILD || 'apps/desktop-app/bin/Debug/net10.0-windows'),clientEnv:env}
+}
+
+async function connectLibrary(send) {
+  const launch=new URL((await send('launch',{view:'library'})).url)
+  const headers={Origin:launch.origin,'Content-Type':'application/json'}
+  async function post(path,body={}) {
+    const response=await fetch(launch.origin+'/api/'+path,{method:'POST',headers,body:JSON.stringify(body)})
+    assert.equal(response.status,200,path)
+    return response.json()
+  }
+  const code=new URLSearchParams(launch.hash.slice(1)).get('launch')
+  headers.Authorization='Bearer '+code
+  const {token}=await post('launch-session')
+  headers.Authorization='Bearer '+token
+  headers['Foltide-Generation']=(await post('library-generation')).generation
+  return post
+}
+
 async function desktop(t,prepare) {
   const dir = await mkdtemp(join(tmpdir(),'foltide-quick-window-'))
   let app,closed
@@ -93,9 +114,7 @@ async function desktop(t,prepare) {
       await closed
     } finally { await rm(dir,{recursive:true,force:true,maxRetries:5}) }
   })
-  const {build,clientEnv}=prepare ? await prepare(dir) : {
-    build:resolve(process.env.FOLTIDE_QUICK_BUILD || 'apps/desktop-app/bin/Debug/net10.0-windows'),clientEnv:env
-  }
+  const {build,clientEnv}=prepare ? await prepare(dir) : defaultBuild()
   app = spawn(join(build,'foltide.exe'),[
     '--control-stdio','--no-os-integration','--data-dir',join(dir,'data'),
   ],{cwd:dir,stdio:['pipe','pipe','inherit'],env:clientEnv})
@@ -113,10 +132,104 @@ async function desktop(t,prepare) {
   const ready = await send()
   assert.equal(ready.type,'ready')
   assert.equal(ready.osIntegration,false)
+  const post=await connectLibrary(send)
+  async function language(value) {
+    await post('save-preferences',{...await post('preferences'),language:value})
+    for (let i=0;i<80;i++) {
+      if ((await send('status')).preferences.language===value) return
+      await delay(40)
+    }
+    assert.fail('桌面端未收到语言偏好通知')
+  }
+  await language('zh-CN')
   const shown = await send('show')
   assert.equal(shown.visible,true)
-  return {send,key,shown,closed}
+  return {send,key,shown,closed,post,language}
 }
+
+function english({locale,ui}) {
+  assert.equal(locale,'en')
+  assert.equal(ui.lang,'en')
+  assert.doesNotMatch([ui.text,...ui.labels].join('\n'),/\p{Script=Han}|\{\w+\}/u)
+  assert.deepEqual(ui.overflow,[])
+  return ui
+}
+
+test('R2-2c · WebView2 快捷窗热切中英文，三种尺寸保留操作、错误和输入',async t=>{
+  const {send,key,shown,language}=await desktop(t)
+  assert.equal(shown.ui.lang,'zh-CN')
+  await language('en')
+  for (const width of [442,390,340]) {
+    await send('clear')
+    const ui=english(await send('limits',width===442?{}:{field:String(width),value:'430'}))
+    assert.equal(ui.width,width)
+    if (width===442) assert.equal(ui.height,382)
+    assert.equal(ui.saveLabel,'Collect')
+    for (const label of ['Quick Collect','URL','Name','Collections','Tags','Notes','Source','Add to Inbox'])
+      assert.ok(ui.text.includes(label),label)
+    for (const label of ['Clear draft','Hide Quick Collect','Type or paste a URL','Leave blank for an automatic name','Get icon'])
+      assert.ok(ui.labels.includes(label),label)
+    const url='https://ocean.example/'+width
+    const idle=english(await send('fill',{url}))
+    assert.equal(idle.iconState,'idle')
+    const fetching=english(await send('icon',{action:'hold',value:iconFixture(8)}))
+    assert.deepEqual([fetching.iconState,fetching.icon],['fetching','Fetching…'])
+    const updated=english(await send('icon',{action:'release'}))
+    assert.deepEqual([updated.iconState,updated.icon],['updated','Updated'])
+    const failed=english(await send('icon'))
+    assert.deepEqual([failed.iconState,failed.icon,failed.hasImage],['retry','Retry',true])
+    assert.match(failed.iconError,/original was kept/)
+    const fields=[
+      ['note','Note content','Why save this? Ctrl + Enter for a new line'],
+      ['source','Source name','Source URL'],
+      ['tags','Enter tags','Type or paste tags'],
+      ['collections','Search or create a collection','Collection options'],
+    ]
+    for (const [field,...labels] of fields) {
+      const expanded=english(await send('expand',{field}))
+      if (width!==442) assert.ok(expanded.height<=430)
+      for (const label of labels) assert.ok(expanded.labels.includes(label),label)
+      if (field==='source') {
+        const error=english(await key('Enter',{focus:'sourceUrl',sourceUrl:'bad'}))
+        assert.match(error.sourceError,/source URL/)
+        if (width!==442) assert.equal(error.height,430)
+        await send('fill',{sourceUrl:''})
+      }
+      if (field==='tags') {
+        const tags=english(await send('fill',{field:'tagInput',value:'test'}))
+        assert.equal(tags.suggestion,'Add “test”')
+        assert.ok(tags.labels.includes('1 tag suggestion'))
+        await send('fill',{field:'tagInput',value:''})
+      }
+    }
+    for (const value of ['All Resources','Pinned','Recent','Inbox','Trash']) {
+      const rejected=await key('Enter',{field:'filter',focus:'filter',value})
+      assert.equal(english(rejected).saveEnabled,false)
+      assert.match(rejected.message,/collection name/i)
+      assert.deepEqual(rejected.collectionNames,[])
+    }
+    await language('zh-CN')
+    const restored=await send('inspect')
+    assert.equal(restored.ui.lang,'zh-CN')
+    assert.match(restored.message,/集合名/)
+    assert.equal(restored.url,url)
+    await language('en')
+    assert.match(english(await send('inspect')).text,/collection name/i)
+    const modal=english(await send('ask-clear'))
+    assert.equal(modal.modalTitle,'Clear draft?')
+    await send('cancel-clear')
+    await send('clear')
+    const invalid=english(await key('Enter',{url:'invalid'}))
+    assert.match(invalid.urlError,/Check the URL/)
+    assert.match(invalid.text,/Retry/)
+    const saved=await key('Enter',{url})
+    assert.match(english(saved).text,/Saved/)
+    assert.equal(saved.result.changed,1)
+    const existing=english(await send('fill',{url}))
+    assert.match(existing.text,/View in Library/)
+    assert.equal(existing.saveLabel,'Add')
+  }
+})
 
 test('W1 · 隔离 WebView2 在临时目录运行，双主题布局、窗口截图和退出清理',async t=>{
   const {send,closed}=await desktop(t)
@@ -146,9 +259,9 @@ test('W1 · 隔离 WebView2 在临时目录运行，双主题布局、窗口截�
   await assert.rejects(access(udf),{code:'ENOENT'})
 })
 
-// 16×16 grayscale with alpha. Keep invisible samples opposite to the
+// Grayscale with alpha. Keep invisible samples opposite to the
 // foreground so counting transparent pixels produces the wrong contrast.
-function iconFixture(ink,opaque=false) {
+function iconFixture(ink,opaque=false,size=16) {
   function chunk(name,data) {
     const bytes=Buffer.alloc(12+data.length)
     bytes.writeUInt32BE(data.length,0)
@@ -157,45 +270,57 @@ function iconFixture(ink,opaque=false) {
     bytes.writeUInt32BE(crc32(bytes.subarray(4,-4)),bytes.length-4)
     return bytes
   }
-  const samples=Buffer.alloc(16*33)
-  for(let y=0;y<16;y++) for(let x=0;x<16;x++) {
-    const i=33*y+1+2*x
-    const visible=opaque || x>=4 && x<12 && y>=4 && y<12
+  const stride=size*2+1
+  const samples=Buffer.alloc(size*stride)
+  for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+    const i=stride*y+1+2*x
+    const visible=opaque || x>=size/4 && x<3*size/4 && y>=size/4 && y<3*size/4
     samples[i]=visible ? ink : 255-ink
     samples[i+1]=visible ? 255 : 0
   }
   return 'data:image/png;base64,'+Buffer.concat([
     Buffer.from('89504e470d0a1a0a','hex'),
-    chunk('IHDR',Buffer.from([0,0,0,16,0,0,0,16,8,4,0,0,0])),
+    chunk('IHDR',Buffer.from([0,0,0,size,0,0,0,size,8,4,0,0,0])),
     chunk('IDAT',deflateSync(samples)),chunk('IEND',Buffer.alloc(0)),
   ]).toString('base64')
 }
 
-test('W1 · FB-002 透明暗标与亮标按主题补底，低清图按自然尺寸居中',async t=>{
+test('R2-4 · 快捷窗透明标撞色补底，满幅方块撞色描边，低清图按自然尺寸居中',async t=>{
   const {send}=await desktop(t)
-  await send('theme',{value:'dark'})
   await send('fill',{url:'https://icon.example/图标'})
-  async function expectIcon(backing) {
+  for (const [ink,fullBleed,size] of [[8,false,16],[255,false,16],[8,false,64],[255,false,64],
+    [8,true,64],[255,true,64],[8,true,16],[255,true,16]]) {
+    await send('icon',{value:iconFixture(ink,fullBleed,size)})
+    for (const theme of ['dark','light']) {
+      await send('theme',{value:theme})
+      await expectIcon(theme,ink,fullBleed,size)
+    }
+  }
+  async function expectIcon(theme,ink,fullBleed,size) {
+    const collision=theme==='dark' ? ink===8 : ink===255
+    const backed=collision && !fullBleed
+    const backing=backed ? (theme==='dark' ? 'light' : 'dark') : 'none'
     let ui
     for(let i=0;i<50;i++) {
       ui=(await send('inspect')).ui
-      if (ui.imageNaturalWidth===16 && ui.iconBacking===backing) break
+      if (ui.imageNaturalWidth===size && ui.iconFullBleed===String(fullBleed)) break
       await delay(50)
     }
     assert.equal(ui.hasImage,true)
-    assert.equal(ui.imageNaturalWidth,16)
-    assert.equal(ui.imageWidth,16)
+    assert.equal(ui.imageNaturalWidth,size)
+    assert.equal(ui.slotWidth,28)
+    assert.equal(ui.imageWidth,Math.min(size,backed?24:28))
+    assert.equal(ui.iconFullBleed,String(fullBleed))
+    assert.equal(ui.iconOverflow,'hidden')
+    assert.ok(parseFloat(ui.iconRadius)>0)
     assert.equal(ui.iconBacking,backing)
+    assert.equal(ui.iconPadding,backed?'2px':'0px')
+    if (collision && fullBleed) {
+      assert.match(ui.iconShadow,/inset/)
+      assert.match(ui.iconShadow,/0px 0px 0px 1px/)
+      assert.deepEqual(ui.iconFrame,['28px','28px'])
+    } else assert.equal(ui.iconShadow,'none')
   }
-  await send('icon',{value:iconFixture(8)})
-  await expectIcon('light')
-  await send('icon',{value:iconFixture(255)})
-  await expectIcon('none')
-  await send('theme',{value:'light'})
-  await expectIcon('dark')
-  await send('theme',{value:'dark'})
-  await send('icon',{value:iconFixture(255,true)})
-  await expectIcon('none')
 })
 
 test('R3 · 分隔符没有可添加标签，遮罩换肤和重排保留模态焦点',async t=>{
@@ -234,9 +359,9 @@ async function waitForNewAddress(send) {
 }
 
 test('R3 · 同址已收藏和回收站占用时禁用站标，Tab 跳过禁用与只读项',async t=>{
-  const {send,key}=await desktop(t)
+  const {send,key,post}=await desktop(t)
   const url='https://tide.example/回归'
-  const png='data:image/png;base64,'+await readFile('apps/browser-extension/mark.png','base64')
+  const png='data:image/png;base64,'+await readFile('tests/support/sample-icon.png','base64')
   const {item}=(await key('Enter',{url})).result
   async function checkTarget(bin) {
     // The async launch handoff and the command response may arrive in either order.
@@ -259,18 +384,6 @@ test('R3 · 同址已收藏和回收站占用时禁用站标，Tab 跳过禁用�
   await checkTarget(false)
   await send('clear')
 
-  const launch=new URL((await send('launch',{view:'library'})).url)
-  const headers={Origin:launch.origin,'Content-Type':'application/json'}
-  async function post(path,body={}) {
-    const response=await fetch(launch.origin+'/api/'+path,{method:'POST',headers,body:JSON.stringify(body)})
-    assert.equal(response.status,200,path)
-    return response.json()
-  }
-  const code=new URLSearchParams(launch.hash.slice(1)).get('launch')
-  headers.Authorization='Bearer '+code
-  const {token}=await post('launch-session')
-  headers.Authorization='Bearer '+token
-  headers['Foltide-Generation']=(await post('library-generation')).generation
   const command={kind:'delete',objectType:'resource',targetIds:[item.id],targetVersions:[item.version]}
   const {preview}=await post('preview-delete',command)
   await post('delete',{...command,op:crypto.randomUUID(),preview})
@@ -337,7 +450,7 @@ async function buildLostReplyClient(cwd) {
 }
 
 test('R3 · 宿主写入后丢回执，清空遮罩保留原目标和核对入口',async t=>{
-  const {send,key,closed}=await desktop(t,buildLostReplyClient)
+  const {send,key,closed,language}=await desktop(t,buildLostReplyClient)
   const url='https://pending.example/棕榈'
   const saved=await key('Shift+Enter',{url,title:'棕榈'})
   assert.equal(saved.pending,true)
@@ -366,7 +479,44 @@ test('R3 · 宿主写入后丢回执，清空遮罩保留原目标和核对入�
   assert.equal(retained.pending,false)
   await waitForNewAddress(send)
   await send('clear')
+  await language('en')
+  await send('limits',{field:'340',value:'430'})
+  const pending=english(await key('Enter',{url:'https://pending.example/verify'}))
+  assert.equal(pending.saveLabel,'Check result')
+  assert.match(pending.text,/Save needs verification/)
+  assert.match(english(await send('ask-clear')).modalTitle,/check the result/)
+  assert.equal((await key('Tab')).focus,'confirm')
+  const confirmed=await key('Enter')
+  assert.equal(confirmed.draft,false)
+  assert.equal(confirmed.pendingUrl,'https://pending.example/verify')
+  assert.equal(english(confirmed).saveLabel,'Check result')
+  assert.equal(english(await send('check')).saveLabel,'Collect')
   assert.equal((await send('exit')).type,'exiting')
+  assert.equal(await closed,0)
+})
+
+test('R2-2a · 快捷窗旧库等价集合优先原名，多个候选须按身份选择',async t=>{
+  const id=crypto.randomUUID()
+  await (await startHost(id,true)).stop()
+  // Before Unicode 16, outlined I and ASCII I had distinct keys.
+  const [outlined,plain]=seedLegacyCollections(id,['\u{1CCDE}nbox','Inbox'],name=>name.toLowerCase())
+  const {send,key,closed}=await desktop(t,async dir=>{
+    await mkdir(join(dir,'data'))
+    await copyFile(join(dev,'tests',id,'library.sqlite3'),join(dir,'data','library.sqlite3'))
+    return defaultBuild()
+  })
+  await send('fill',{url:'https://legacy.example/folder'})
+  await send('expand')
+  const pick=value=>key('Enter',{focus:'filter',field:'filter',value})
+  const ambiguous=await pick('INBOX')
+  assert.deepEqual(ambiguous.collectionIds,[])
+  assert.match(ambiguous.message,/列表/)
+  const selected=await key('Enter',{focus:'group'})
+  assert.deepEqual(selected.collectionIds,[outlined.collection.id])
+  assert.equal(selected.ui.saveEnabled,true)
+  assert.deepEqual((await pick('Inbox')).collectionIds,[outlined.collection.id,plain.collection.id])
+  await send('clear')
+  await send('exit')
   assert.equal(await closed,0)
 })
 
@@ -379,9 +529,12 @@ test('快捷收藏窗 · 展开、组词、批量标签、备注换行和连续�
   }
   await send('fill',{url:'https://island.example/潮汐',title:'潮汐图鉴'})
   await send('expand')
-  const reserved=await key('Enter',{focus:'filter',field:'filter',value:'收集箱'})
-  assert.match(reserved.message,/集合名/)
-  assert.equal(reserved.ui.saveEnabled,false)
+  for (const value of ['收集箱','  ＩＮＢＯＸ  ','\uFEFF ＩＮＢＯＸ \uFEFF','\u{1CCDE}nbox','tra\uA7F1h','all resources','Trash']) {
+    const reserved=await key('Enter',{focus:'filter',field:'filter',value})
+    assert.match(reserved.message,/集合名/)
+    assert.equal(reserved.ui.saveEnabled,false)
+    assert.deepEqual(reserved.collectionNames,[])
+  }
   assert.equal((await key('Enter',{focus:'url'})).result,null)
   const picked=await key('Shift+Enter',{focus:'filter',field:'filter',value:'海洋'})
   assert.equal(picked.message,'')
@@ -446,7 +599,7 @@ test('快捷收藏窗 · 展开、组词、批量标签、备注换行和连续�
   assert.equal(reopened.ui.noteEndVisible,true)
   await shot('note')
   await key('Esc')
-  const png='data:image/png;base64,'+await readFile('apps/browser-extension/mark.png','base64')
+  const png='data:image/png;base64,'+await readFile('tests/support/sample-icon.png','base64')
   const loading=await send('icon',{action:'hold',value:png})
   assert.equal(loading.ui.icon,'获取中…')
   assert.equal(loading.ui.saveEnabled,false)

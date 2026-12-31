@@ -1,3 +1,5 @@
+import { formatMessage, useLocale, type Locale } from '../../packages/ui/i18n'
+import { organizationMessages } from './organizationMessages'
 import { useEffect, useRef, useState } from 'react'
 import type { Collection } from '../../packages/ui/Collections'
 import { icons } from '../../packages/ui/collectionIcons'
@@ -16,9 +18,10 @@ export type Confirmation = {changes?:Membership[],collection?:Stored,tag?:Tag,de
   merge?:{plan:MergePlan,op:string}}
 export type ReadResult = Item[]|'failed'|'invalid'|'superseded'
 type Refresh = (confirmation?:Confirmation,manual?:boolean)=>Promise<ReadResult>
-function readProblem(result:ReadResult) {
-  if (result==='invalid') return '列表核验未通过，请重新读取'
-  return result==='failed' ? '列表读取失败，请重新读取' : ''
+type Messages=ReturnType<typeof organizationMessages>
+function readProblem(result:ReadResult,t:Messages) {
+  if (result==='invalid') return t.invalid
+  return result==='failed' ? t.failed : ''
 }
 
 export function validCollection(c:Stored) {
@@ -27,11 +30,17 @@ export function validCollection(c:Stored) {
     Object.hasOwn(icons,c.icon) && Number.isInteger(c.version) && c.version>0
 }
 
-type Command = {op:string,kind:string,originalId?:string,tags?:Tag[]}
-class Rejected extends Error {}
+type Command = {op:string,kind:string,originalId?:string,tags?:Tag[],resourceIds?:string[]}
+type Rejection = 'retrySave'|'duplicate'|'staleTag'|'staleCollection'|'confirmAgain'|'duplicateDeletedTag'
+class Rejected extends Error {
+  constructor(readonly key?:Rejection) { super() }
+}
 class NotSaved extends Rejected {}
-const retryUndo = '撤销未保存，请重试'
-const tagsLaterChanged = '标签已保存，部分关联随后发生变化'
+
+// Recovery can outlive a language switch. Render from the original reason.
+class SaveError extends Error {
+  constructor(locale:Locale,readonly describe:(locale:Locale)=>string) { super(describe(locale)) }
+}
 
 // The server can commit before the connection fails. Reconcile the exact
 // original command, resending only after a read-only miss.
@@ -43,11 +52,11 @@ async function submit<T extends Command>(request:Request,command:T,checking:bool
   if (sent) response = await request('organize',command)
   if (!response) throw Error()
   const receipt = await response.json()
-  if (response.status===503 && receipt.state==='not-saved') throw new NotSaved('未保存，请重试')
+  if (response.status===503 && receipt.state==='not-saved') throw new NotSaved('retrySave')
   if (response.status===409 || response.status===400)
-    throw new Rejected(receipt.state==='duplicate' ? '名称已使用，请换一个名称' :
-      receipt.state==='stale' && command.kind==='rename-tag' ? '标签已变化，请重新打开核对最新名称' :
-      receipt.state==='stale' && command.kind==='rename' ? '集合已变化，未保存。请关闭后重新打开，核对最新内容' : '未保存，请重新确认')
+    throw new Rejected(receipt.state==='duplicate' ? 'duplicate' :
+      receipt.state==='stale' && command.kind==='rename-tag' ? 'staleTag' :
+      receipt.state==='stale' && command.kind==='rename' ? 'staleCollection' : 'confirmAgain')
   if (!response.ok || receipt.op!==command.op || receipt.kind!==command.kind ||
       !receipt.command || Object.keys(receipt.command).length!==Object.keys(command).length ||
       Object.entries(command).some(([key,value])=>JSON.stringify(receipt.command[key])!==JSON.stringify(value))) throw Error()
@@ -61,7 +70,10 @@ export function useObjectSave(request:Request,reload:Refresh,scope:string) {
   const key = 'foltide.object.'+scope
   const pending = useRef<ObjectCommand|null>(null)
   const saved = useRef<Stored|Tag|null>(null)
-  const [recovery,setRecovery] = useState<{command:ObjectCommand,message:string,retry?:string}>()
+  const locale=useLocale()
+  const t=organizationMessages(locale)
+  const [recovery,setRecovery] = useState<{command:ObjectCommand,checking?:boolean,
+    message:(locale:Locale)=>string,retry?:'readAgain'|'retryObject'}>()
   const [warning,setWarning] = useState(false)
   function cache(command?:ObjectCommand) {
     try {
@@ -77,7 +89,7 @@ export function useObjectSave(request:Request,reload:Refresh,scope:string) {
   async function write(command:ObjectCommand,readOnly=false) {
     const {name,icon,color,collectionId,tagId} = command
     const tag = command.kind.endsWith('-tag')
-    const label = tag ? '标签' : '集合'
+    const label = tag ? 'tag' : 'collection'
     const checking = !!pending.current
     pending.current = command
     const pageOnly = !checking && !readOnly ? !cache(command) : warning
@@ -93,8 +105,10 @@ export function useObjectSave(request:Request,reload:Refresh,scope:string) {
       }
       const group = saved.current!
       const latest = await reload(tag ? {tag:group} : {collection:group as Stored})
-      if (!Array.isArray(latest)) throw Object.assign(Error(label+'已保存，'+(readProblem(latest) || '列表待更新')),
-        {retry:true,readOnly:true})
+      if (!Array.isArray(latest)) throw Object.assign(new SaveError(locale,language=>{
+        const m=organizationMessages(language)
+        return formatMessage(m.savedProblem,{label:m[label],problem:readProblem(latest,m) || m.waitingList})
+      }),{retry:true,readOnly:true})
       saved.current = null
       pending.current = null
       cache()
@@ -104,22 +118,30 @@ export function useObjectSave(request:Request,reload:Refresh,scope:string) {
         pending.current = null
         cache()
         await reload()
-        throw error
+        throw new SaveError(locale,language=>organizationMessages(language)[error.key ?? 'confirmAgain'])
       }
       if (saved.current) throw error
-      throw Object.assign(Error(label+'保存结果待核对'+(pageOnly ? '，仅在本页保留，刷新可能丢失' : '')),{retry:true})
+      throw Object.assign(new SaveError(locale,language=>{
+        const m=organizationMessages(language)
+        return formatMessage(m.pendingSave,{label:m[label].toLocaleLowerCase(language)})+(pageOnly ? m.pageOnly : '')
+      }),{retry:true})
     }
   }
+  function describe(command:ObjectCommand,key:'checking'|'missingReceipt'|'retryObject'|'saved',language:Locale) {
+    const m=organizationMessages(language)
+    const label=command.kind.endsWith('-tag') ? m.tag : m.collection
+    return formatMessage(m[key],{label:key==='saved' ? label : label.toLocaleLowerCase(language)})
+  }
   async function reconcile(command:ObjectCommand,readOnly=false) {
-    const label = command.kind.endsWith('-tag') ? '标签' : '集合'
-    setRecovery({command,message:'正在核对'+label+'…'})
+    setRecovery({command,checking:true,message:language=>describe(command,'checking',language)})
     try {
       const id = await write(command,readOnly)
-      if (!id) setRecovery({command,message:'未查到'+label+'回执 · '+command.name,retry:'核对并重试'+label})
-      else setRecovery({command,message:label+'已保存 · '+command.name})
+      setRecovery({command,message:language=>describe(command,id ? 'saved' : 'missingReceipt',language)+' · '+command.name,
+        retry:id ? undefined : 'retryObject'})
     } catch (error) {
-      setRecovery({command,message:(error instanceof Error ? error.message : '核对失败')+' · '+command.name,
-        retry:pending.current ? saved.current ? '重新读取' : '核对并重试'+label : undefined})
+      setRecovery({command,message:language=>(error instanceof SaveError ? error.describe(language) :
+        error instanceof Error ? error.message : organizationMessages(language).checkFailed)+' · '+command.name,
+        retry:pending.current ? saved.current ? 'readAgain' : 'retryObject' : undefined})
     }
   }
   useEffect(()=>{
@@ -136,7 +158,7 @@ export function useObjectSave(request:Request,reload:Refresh,scope:string) {
     if (previous && (recovery || previous.kind!==command.kind || previous.name!==command.name ||
         previous.collectionId!==command.collectionId || previous.tagId!==command.tagId ||
         previous.version!==command.version || previous.icon!==command.icon || previous.color!==command.color))
-      throw Error('请先关闭并核对上次操作')
+      throw Error(t.checkPrevious)
     setRecovery(undefined)
     return (await write(previous ?? command))!
   }
@@ -148,7 +170,9 @@ export function useObjectSave(request:Request,reload:Refresh,scope:string) {
   function saveTag(name:string,original?:Tag) {
     return saveObject({op:crypto.randomUUID(),name,...(original ? {kind:'rename-tag',tagId:original.id,version:original.version} : {kind:'create-tag'})})
   }
-  return {save,saveTag,warning,recovery,get busy(){return !!pending.current},resolve:()=> {
+  return {save,saveTag,warning,recovery:recovery && {...recovery,message:recovery.message(locale),
+    retry:recovery.retry==='retryObject' ? describe(recovery.command,'retryObject',locale) : recovery.retry && t.readAgain},
+    get busy(){return !!pending.current},resolve:()=> {
     if (recovery?.retry) void reconcile(recovery.command)
     else setRecovery(undefined)
   }}
@@ -354,7 +378,7 @@ export type Operation = {
   | {kind:'tag'|'untag',tag:Tag,items:Target[],relations:Relations}
   | {kind:'add-tags',tags:Tag[],items:Target[],relations:Relations}
   | {kind:'inbox'|'outbox'|'pin'|'unpin'|'reorder',items:Target[],relations:Relations}
-type Attempt = {restored?:boolean,miss?:boolean,unsaved?:boolean,restore:()=>void,command:Command,changes:Membership[],message:string,target:string}
+type Attempt = {restored?:boolean,miss?:boolean,unsaved?:boolean,restore:()=>void,command:Command,changes:Membership[],count?:number,skipped?:number,target?:string}
 
 function sameChanges(expected:Membership[],actual:Membership[]) {
   return Array.isArray(actual) && actual.length===expected.length && expected.every((link,i)=>
@@ -447,7 +471,7 @@ export function newTagStep(request:Request,id:string,name:string,resume?:NewTagS
       return 'rejected'
     }
   }
-  return {label:'标签「'+name+'」归属',run}
+  return {label:(locale:Locale)=>formatMessage(organizationMessages(locale).tagLink,{name}),run}
 }
 
 async function planCaptureRelation(request:Request,id:string,target:CaptureRelation):Promise<LinkWrite|'present'|'rejected'> {
@@ -512,7 +536,23 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
   },[undone])
   const [saved,setSaved] = useState<Attempt>()
   const [pending,setPending] = useState<Attempt>()
-  const [problem,setProblem] = useState('')
+  const locale=useLocale()
+  const t=organizationMessages(locale)
+  type Problem = 'retryUndo'|'tagsLaterChanged'|'undoSaved'|'organized'|'tagsUnsaved'|'organizeAgain'|'membershipChanged'|
+    'statusChanged'|'previewChanged'|'readPreviewFailed'|'tooLarge'|'selectionChanged'|'failed'|'invalid'|Rejection
+  const [issue,setIssue] = useState<{key:Problem,read?:Exclude<ReadResult,Item[]>}>()
+  const setProblem = (key?:Problem,read?:ReadResult)=>setIssue(key && {key,read:Array.isArray(read) ? undefined : read})
+  const resolved = !issue?.read && (issue?.key==='organized' || issue?.key==='undoSaved' || issue?.key==='tagsLaterChanged')
+  function describeProblem() {
+    if (!issue) return ''
+    const {key,read}=issue
+    const detail=read ? readProblem(read,t) : ''
+    if (key==='organized' || key==='undoSaved') {
+      const label = key==='undoSaved' ? t.undo : t.organize
+      return read ? formatMessage(t.savedProblem,{label,problem:detail || t.waitingList}) : formatMessage(t.saved,{label})
+    }
+    return t[key]+(detail ? t.problemSeparator+detail : '')
+  }
   const [busy,setBusy] = useState(false)
   const feedback = useRef(0)
   async function commit(attempt:Attempt,readOnly=false,canResend?:()=>boolean) {
@@ -520,7 +560,7 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
     // A miss or explicit rejection describes only the last attempt.
     if (attempt.miss || attempt.unsaved) attempt = {...attempt,miss:false,unsaved:false}
     const {command,changes} = attempt
-    if (!pending) setProblem('')
+    if (!pending) setProblem()
     setBusy(true)
     try {
       if (!saved) {
@@ -547,15 +587,15 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
       const result = await reload({changes,tagAddition})
       if (!Array.isArray(result)) {
         setSaved(attempt)
-        setProblem((command.kind==='undo' ? '撤销' : '整理')+'已保存，'+(readProblem(result) || '列表待更新'))
+        setProblem(command.kind==='undo' ? 'undoSaved' : 'organized',result)
         return
       }
       setSaved(undefined)
       if (changed) {
-        setProblem(tagsLaterChanged)
+        setProblem('tagsLaterChanged')
         return true
       }
-      setProblem(attempt.restored ? (command.kind==='undo' ? '撤销' : '整理')+'已保存' : '')
+      setProblem(attempt.restored ? (command.kind==='undo' ? 'undoSaved' : 'organized') : undefined)
       if (command.kind==='undo') {
         removeNotice(command.originalId)
         if (!attempt.restored) setUndone(command.op)
@@ -576,13 +616,12 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
         setPending(undefined)
         if (error instanceof NotSaved) {
           retryFor.current = command.originalId
-          setProblem(command.kind==='undo' ? retryUndo : command.kind==='add-tags' ? '标签未保存，请修改或重试' : '整理未保存，请重新整理')
+          setProblem(command.kind==='undo' ? 'retryUndo' : command.kind==='add-tags' ? 'tagsUnsaved' : 'organizeAgain')
           return
         }
         if (command.kind==='undo') removeNotice(command.originalId)
         const fresh = await reload()
-        setProblem((command.kind==='undo' ? (changes[0]?.collectionId ? '相关归属已变化，未撤销' : '相关状态已变化，未撤销') : '整理预览已变化，请重新确认')+
-          (readProblem(fresh) ? '。'+readProblem(fresh) : ''))
+        setProblem(command.kind==='undo' ? (changes[0]?.collectionId ? 'membershipChanged' : 'statusChanged') : 'previewChanged',fresh)
       } else {
         setPending(attempt)
       }
@@ -593,7 +632,7 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
     if (!validTargets()) return selectionChanged()
     feedback.current++
     setBusy(true)
-    setProblem('')
+    setProblem()
     try {
       const {kind,items} = operation
       if (operation.kind==='add-tags') {
@@ -604,7 +643,7 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
         const op = crypto.randomUUID()
         const command = {...intent,preview:'0'.repeat(64),op}
         if (new TextEncoder().encode(JSON.stringify(command)).length>64*1024) {
-          setProblem('提交内容超出 64 KiB，请减少标签或资源后重试')
+          setProblem('tooLarge')
           return
         }
         const response = await request('preview-organize',intent)
@@ -613,7 +652,7 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
         if (!response.ok || typeof plan.preview!=='string' || !/^[0-9a-f]{64}$/i.test(plan.preview) ||
             plan.resourceVersions?.length!==items.length ||
             plan.targetVersions?.length!==tags.length*items.length)
-          throw new Rejected(plan.state==='duplicate' ? '回收站中已有同名标签，请换一个名称' : '')
+          throw new Rejected(plan.state==='duplicate' ? 'duplicateDeletedTag' : undefined)
         const changes:Membership[] = []
         for (const [i,item] of items.entries()) {
           if (plan.resourceVersions[i]!==item.version) throw new Rejected()
@@ -625,8 +664,7 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
         }
         if (!changes.length || !sameChanges(changes,plan.changes)) throw new Rejected()
         command.preview = plan.preview
-        return await commit({command,changes,restore,target:tags.map(t=>'#'+t.name).join('、'),
-          message:'已添加 '+tags.length+' 个标签，新增 '+changes.length+' 个关联'})
+        return await commit({command,changes,restore})
       }
       const grouped = 'group' in operation
       const tag = 'tag' in operation ? operation.tag : undefined
@@ -688,15 +726,10 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
       }
       if (!count || !sameChanges(changes,plan.changes)) throw new Rejected()
       const command = {...intent,preview:plan.preview,op:crypto.randomUUID()}
-      const message = 'tag' in operation ? (kind==='tag' ? '添加标签 ' : '解除标签 ')+count+' 项 · 跳过 '+(items.length-count)+' 项' :
-        operation.kind==='reorder' ? '已调整固定顺序' : !grouped ? ({pin:'固定 ',unpin:'取消固定 ',inbox:'加入 ',outbox:'移出 '}[operation.kind])+count+' 项 · 跳过 '+(items.length-count)+' 项' :
-        kind==='remove' ? (count===1 ? '已从「'+group?.name+'」移出' : count+' 项资源已从「'+group?.name+'」移出') :
-        (kind==='move'?'移动 ':'新增 ')+count+' 项 · 跳过 '+(items.length-count)+' 项'
-      await commit({command,changes,target:group?.name ?? tag?.name ?? (pin ? '已固定' : '收集箱'),message,restore})
+      await commit({command,changes,target:group?.name ?? tag?.name,count,skipped:items.length-count,restore})
     } catch (error) {
       const fresh = await reload()
-      setProblem((error instanceof Rejected ? error.message || '整理预览已变化，请重新确认' : '未能读取整理预览，请重试')+
-        (readProblem(fresh) ? '。'+readProblem(fresh) : ''))
+      setProblem(error instanceof Rejected ? error.key ?? 'previewChanged' : 'readPreviewFailed',fresh)
     } finally { setBusy(false) }
   }
   function undo(op=last?.command.op) {
@@ -710,26 +743,25 @@ export function useRelations(request:Request,reload:Refresh,scope:string) {
   async function refresh() {
     const read = ++feedback.current
     const fresh = await reload(undefined,true)
-    if (read===feedback.current) setProblem(readProblem(fresh))
+    if (read===feedback.current) setProblem(fresh==='invalid' || fresh==='failed' ? fresh : undefined)
   }
   function expire(op=last?.command.op) {
     removeNotice(op)
-    if (retryFor.current===op) setProblem(message=>message===retryUndo ? '' : message)
+    if (retryFor.current===op) setIssue(value=>value?.key==='retryUndo' ? undefined : value)
   }
   function selectionChanged() {
     feedback.current++
-    setProblem('选区已变化，未执行整理，请重新核对')
+    setProblem('selectionChanged')
   }
   const tagAttempt = pending ?? saved
   const retryTags = tagAttempt?.command.kind==='add-tags' ? {
     readOnly:!!saved,run:(canResend:()=>boolean)=>commit(tagAttempt,false,canResend),
   } : undefined
-  const pendingMessage = pending?.unsaved ? (pending.command.kind==='undo' ? retryUndo : '整理未保存，请重试') :
-    pending?.miss ? '未查到回执，重试将按原请求核对并提交' : '整理结果待核对'
-  const resolved = problem==='整理已保存' || problem==='撤销已保存' || problem===tagsLaterChanged
-  return {change,retryTags,cacheFailure,resolved,problem:pending ? pendingMessage : problem,busy,locked:busy || !!pending || !!saved,
+  const pendingMessage = pending?.unsaved ? (pending.command.kind==='undo' ? t.retryUndo : t.retryOrganization) :
+    pending?.miss ? t.miss : t.pending
+  return {change,retryTags,cacheFailure,resolved,problem:pending ? pendingMessage : describeProblem(),busy,locked:busy || !!pending || !!saved,
     // Revealing an older notice must not trigger the list's post-write scroll.
     last:last?.command.op===newest ? last : undefined,notices,undone,undo,
-    refresh:saved ? ()=>commit(saved) : resolved ? ()=>setProblem('') : refresh,expire,selectionChanged,
+    refresh:saved ? ()=>commit(saved) : resolved ? ()=>setProblem() : refresh,expire,selectionChanged,
     retry:pending ? ()=>commit(pending) : undefined}
 }

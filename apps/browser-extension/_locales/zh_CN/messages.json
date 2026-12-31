@@ -1,0 +1,8 @@
+{
+  "extDescription": {
+    "message": "通过扩展收藏当前网页地址，或通过右键菜单快速收藏链接，将资源保存到本机 Foltide 资源库。需配合 Windows 版 Foltide 客户端使用。"
+  },
+  "actionTitle": {
+    "message": "收藏到 Foltide"
+  }
+}

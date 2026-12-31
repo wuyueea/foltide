@@ -1,3 +1,4 @@
+import {useMessages} from './messages'
 import { activeModal } from '../../packages/ui/modalState'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, ChevronDown, CornerDownLeft, FolderOpen, Layers, Plus, Search, Settings, X } from 'lucide-react'
@@ -17,6 +18,7 @@ type HomeProps = {
 }
 
 function Shortcuts({index,relations,side,go}:Pick<HomeProps,'index'|'relations'|'side'|'go'>) {
+  const m=useMessages()
   const [expanded,setExpanded] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const shortcuts = useRef<HTMLDivElement>(null)
@@ -57,10 +59,10 @@ function Shortcuts({index,relations,side,go}:Pick<HomeProps,'index'|'relations'|
   return <div className="home-shortcuts" data-side={side} ref={shortcuts}>
     <button className="plain shortcut-toggle" aria-expanded={expanded} ref={toggle} onKeyDown={singleEnter}
       onClick={()=>setExpanded(!expanded)}>
-      <FolderOpen/>快捷集合<ChevronDown/>
+      <FolderOpen/>{m.quickCollections}<ChevronDown/>
     </button>
     {expanded && <div className="home-shield" aria-hidden="true" onClick={close}/>}
-    {expanded && <section className="quick-collections" aria-label="快捷集合">
+    {expanded && <section className="quick-collections" aria-label={m.quickCollections}>
       {relations.collections.map(item=>{
         const rows = members.get(item.id) ?? []
         const visible = open.has(item.id)
@@ -77,11 +79,11 @@ function Shortcuts({index,relations,side,go}:Pick<HomeProps,'index'|'relations'|
           {visible && (rows.length ? rows.map(row=><a key={row.id} href={row.url} target="_blank"
             rel="noopener noreferrer" title={row.title+'\n'+row.url} onKeyDown={singleEnter}>
             <SiteMark item={row}/><span className="truncate">{row.title}</span>
-          </a>) : <p>集合中还没有资源</p>)}
+          </a>) : <p>{m.emptyGroupHome}</p>)}
         </div>
       })}
       {!relations.collections.length && <p className="home-empty">
-        还没有集合<button className="plain" onKeyDown={singleEnter} onClick={()=>go()}>去资源库<ArrowRight/></button>
+        {m.emptyGroups}<button className="plain" onKeyDown={singleEnter} onClick={()=>go()}>{m.goLibrary}<ArrowRight/></button>
       </p>}
     </section>}
   </div>
@@ -94,6 +96,7 @@ function highlight(title:string,query:string) {
 }
 
 export function HomeView({appearance,index,relations,side,query,changeQuery,go,capture,settings}:HomeProps) {
+  const m=useMessages()
   const scroll = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [candidate,setCandidate] = useState<string>()
@@ -138,12 +141,12 @@ export function HomeView({appearance,index,relations,side,query,changeQuery,go,c
     }
   }
 
-  return <main className="home-page" aria-label="首页">
+  return <main className="home-page" aria-label={m.home}>
     <div className="home-scene" aria-hidden="true"><i/></div>
-    <div role="navigation" className="home-actions" aria-label="主导航">
-      <button className="plain" onKeyDown={singleEnter} onClick={()=>go()}><Layers/>资源库</button>
-      <button className="plain" onKeyDown={singleEnter} disabled={!capture} onClick={capture}><Plus/>收藏</button>
-      <button className="plain icon" aria-label="设置" title="设置" onKeyDown={singleEnter} onClick={settings}><Settings/></button>
+    <div role="navigation" className="home-actions" aria-label={m.mainNav}>
+      <button className="plain" onKeyDown={singleEnter} onClick={()=>go()}><Layers/>{m.library}</button>
+      <button className="plain" onKeyDown={singleEnter} disabled={!capture} onClick={capture}><Plus/>{m.collect}</button>
+      <button className="plain icon" aria-label={m.settings} title={m.settings} onKeyDown={singleEnter} onClick={settings}><Settings/></button>
     </div>
     <Shortcuts index={index} relations={relations} side={side} go={go}/>
     <div className="home-scroll" ref={scroll} onScroll={event=>{
@@ -162,7 +165,7 @@ export function HomeView({appearance,index,relations,side,query,changeQuery,go,c
             input.current?.focus()
           }}>
           <Search/>
-          <input ref={input} role="searchbox" aria-label="搜索我的资源" placeholder="搜索我的资源"
+          <input ref={input} role="searchbox" aria-label={m.searchMine} placeholder={m.searchMine}
             autoComplete="off" spellCheck={false} value={candidate ?? query} onKeyDown={keys}
             aria-controls={showing && results.length ? 'home-results' : undefined}
             aria-activedescendant={showing && active>=0 ? 'home-result-'+active : undefined}
@@ -172,13 +175,13 @@ export function HomeView({appearance,index,relations,side,query,changeQuery,go,c
               if (candidate!==undefined || (e.nativeEvent as InputEvent).isComposing) setCandidate(e.currentTarget.value)
               else commit(e.currentTarget.value)
             }}/>
-          {(candidate ?? query) ? <button className="plain icon" aria-label="清除搜索" onKeyDown={singleEnter}
+          {(candidate ?? query) ? <button className="plain icon" aria-label={m.clearSearch} onKeyDown={singleEnter}
             onClick={()=>{commit('');input.current?.focus()}}><X/></button> :
             <kbd>Ctrl K</kbd>}
           {showing && <div className="home-matches">
             {results.length ? <>
-            <span className="sr-only" role="status">{hits.length} 条结果</span>
-            <div id="home-results" role="listbox" aria-label="搜索结果">
+            <span className="sr-only" role="status">{m.results(hits.length)}</span>
+            <div id="home-results" role="listbox" aria-label={m.searchResults}>
               {results.map((row,i)=>{
                 const detail = 'reason' in row ? row.reason+' · '+row.url : row.url
                 return <a key={row.id} id={'home-result-'+i} role="option" aria-selected={i===active}
@@ -195,23 +198,23 @@ export function HomeView({appearance,index,relations,side,query,changeQuery,go,c
             </div>
             <footer>
               <button className="plain" onKeyDown={singleEnter} onClick={()=>go(undefined,query.trim())}>
-                查看全部 {hits.length} 条结果<ArrowRight/>
+                {m.fmt(m.showResults,{results:m.results(hits.length)})}<ArrowRight/>
               </button>
-              <span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span>
+              <span><kbd>↑</kbd> <kbd>↓</kbd> {m.pick}</span>
             </footer>
-            </> : <p className="home-empty"><Search aria-hidden="true"/><span role="status">没有匹配的资源</span>
-              <button className="plain" onClick={()=>{commit('');input.current?.focus()}} onKeyDown={singleEnter}>清除搜索</button></p>}
+            </> : <p className="home-empty"><Search aria-hidden="true"/><span role="status">{m.noMatches}</span>
+              <button className="plain" onClick={()=>{commit('');input.current?.focus()}} onKeyDown={singleEnter}>{m.clearSearch}</button></p>}
           </div>}
         </div>
-        <section className="home-pins" aria-label="已固定" inert={showing}>
+        <section className="home-pins" aria-label={m.pinned} inert={showing}>
           {pins.length ? <div className="home-grid">
             {pins.map(({row})=><a key={row.id} href={row.url} target="_blank" rel="noopener noreferrer"
               title={row.title+'\n'+row.url} onKeyDown={singleEnter}>
               <SiteMark item={row}/><strong className="truncate">{row.title}</strong>
             </a>)}
           </div> : <p className="home-empty">
-            <DiagonalPin size={21}/>还没有固定资源
-            <button className="plain" onKeyDown={singleEnter} onClick={()=>go()}>去资源库固定<ArrowRight/></button>
+            <DiagonalPin size={21}/>{m.noPinned}
+            <button className="plain" onKeyDown={singleEnter} onClick={()=>go()}>{m.pinLibrary}<ArrowRight/></button>
           </p>}
         </section>
       </div>

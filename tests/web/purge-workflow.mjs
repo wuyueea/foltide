@@ -11,11 +11,12 @@ const wood='https://lake.example/木刻?view=线稿#步骤'
 const url=i=>i===0 ? wood : 'https://atlas.example/p/'+i
 async function sample(t,{active=0,resources=1,objects=0,expired=false}={}) {
   const id=uuid()
-  const setup=await startHost(id,true)
-  let token=setup.ticket
+  let host=await startHost(id,true)
+  t.after(()=>host.stop())
+  let token=host.ticket
   async function send(path,body={}) {
-    const response=await fetch(setup.origin+'/api/'+path,{method:'POST',
-      body:JSON.stringify(body),headers:{Origin:setup.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
+    const response=await fetch(host.origin+'/api/'+path,{method:'POST',
+      body:JSON.stringify(body),headers:{Origin:host.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
     assert.equal(response.status,200,path)
     return response.json()
   }
@@ -24,33 +25,31 @@ async function sample(t,{active=0,resources=1,objects=0,expired=false}={}) {
     const {preview}=await send('preview-delete',request)
     return send('delete',{...request,preview,op:uuid()})
   }
-  let bin
-  try {
-    token=(await send('session')).token
-    for(let i=0;i<resources+active;i++) {
-      const {item}=await send('save',{url:url(i),op:uuid()})
-      if (i>=resources) continue
-      const {item:edited}=await send('edit',{id:item.id,op:uuid(),versions:{title:1},values:{title:i?'图例 '+i:'木刻练习'}})
-      await remove('resource',edited)
-    }
-    for(let i=0;i<objects;i++) {
-      const {collection}=await send('organize',{kind:'create',op:uuid(),name:'图集'+(i||''),icon:'Folder',color:'blue'})
-      const {tag}=await send('organize',{kind:'create-tag',op:uuid(),name:'印刷'+(i||'')})
-      await remove('collection',collection)
-      await remove('tag',tag)
-    }
-    bin=await send('recycle-bin')
-  } finally {await setup.stop()}
+  token=(await send('session')).token
+  for(let i=0;i<resources+active;i++) {
+    const {item}=await send('save',{url:url(i),op:uuid()})
+    if (i>=resources) continue
+    const {item:edited}=await send('edit',{id:item.id,op:uuid(),versions:{title:1},values:{title:i?'图例 '+i:'木刻练习'}})
+    await remove('resource',edited)
+  }
+  for(let i=0;i<objects;i++) {
+    const {collection}=await send('organize',{kind:'create',op:uuid(),name:'图集'+(i||''),icon:'Folder',color:'blue'})
+    const {tag}=await send('organize',{kind:'create-tag',op:uuid(),name:'印刷'+(i||'')})
+    await remove('collection',collection)
+    await remove('tag',tag)
+  }
+  const bin=await send('recycle-bin')
   if (expired) {
+    await host.stop()
     const db=new DatabaseSync(join(dev,'tests',id,'library.sqlite3'))
     try {
       const change=db.prepare("UPDATE deleted_objects SET deleted_at='2000-01-01T00:00:00Z' WHERE object_type='tag'")
       assert.equal(change.run().changes,1)
     } finally {db.close()}
+    host=await startHost(id)
+    token=undefined
   }
-  const host=await startHost(id)
-  t.after(()=>host.stop())
-  const {page,close}=await openLibrary(host,true)
+  const {page,close}=await openLibrary(host,true,undefined,{token})
   t.after(close)
   page.setDefaultTimeout(12000)
   await page.getByRole('button',{name:/^回收站/}).first().click()

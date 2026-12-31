@@ -1,3 +1,5 @@
+import { coreTerms, formatMessage, useLocale } from './i18n'
+import { uiMessages } from './messages'
 import { memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Ellipsis, GripVertical, Inbox, Pin } from 'lucide-react'
 import { useDraggable } from '@dnd-kit/core'
@@ -114,6 +116,8 @@ const ResourceRow = memo(function ResourceRow({
 const RowContents = memo(function RowContents({
   item, collection, density, current, checked, selecting, active, menuOpen, select, view, setMenu, setPreview, link, formatRow,
 }: RowProps) {
+  const locale=useLocale()
+  const m=uiMessages(locale)
   const display = formatRow?.(item)
   const address = display?.address ?? item.host
   const tabIndex = active ? 0 : -1
@@ -122,7 +126,7 @@ const RowContents = memo(function RowContents({
   const Mark = tools ? DiagonalPin : Pin
   const shown = collection ? item.groups.filter(id => id !== collection) : item.groups
   return <>
-    <button className="view" tabIndex={tabIndex} aria-label={(selecting ? (checked ? '取消勾选 ' : '选择 ') : '查看 ') + item.title}
+    <button className="view" tabIndex={tabIndex} aria-label={(selecting ? (checked ? m.uncheck : m.select) : m.view)+' '+item.title}
       aria-current={current} aria-pressed={selecting ? checked : undefined}
       onKeyDown={e => {
         if (e.key === ' ' && !localKey(e.nativeEvent)) {
@@ -134,14 +138,14 @@ const RowContents = memo(function RowContents({
         if (selecting || e.ctrlKey || e.shiftKey) select(item.id, e.shiftKey, e.ctrlKey)
         else view(item.id)
       }}/>
-    {tools?.orderable && <button className="pin-grip" tabIndex={tabIndex} title="拖动排序 · Alt + ↑ ↓"
-      aria-label={'拖动排序 · '+(display?.title ?? item.title)} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+    {tools?.orderable && <button className="pin-grip" tabIndex={tabIndex} title={m.reorderShortcut}
+      aria-label={formatMessage(m.reorder,{title:display?.title ?? item.title})} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
       aria-disabled={tools.locked} onClick={event=>{
         event.stopPropagation()
         event.currentTarget.parentElement?.querySelector<HTMLElement>('.view')?.focus({preventScroll:true})
       }}><GripVertical size={15} aria-hidden="true"/></button>}
     <label className="slot">
-      <input tabIndex={tabIndex} aria-label={'勾选 ' + item.title} type="checkbox" checked={checked}
+      <input tabIndex={tabIndex} aria-label={m.check+' '+item.title} type="checkbox" checked={checked}
         onChange={e => {
           const click = e.nativeEvent as MouseEvent
           select(item.id, click.shiftKey, click.ctrlKey)
@@ -158,10 +162,10 @@ const RowContents = memo(function RowContents({
           } : e => {
             if (e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) return
             e.preventDefault()
-            setPreview({ title:'模拟打开', targets:[item], origin:e.currentTarget })
+            setPreview({ kind:'openPreview', targets:[item], origin:e.currentTarget })
           }}>{display?.title ?? item.title}</a>
-        {item.pinned && <span role="img" aria-label="已固定"><Mark size={14} className="pin"/></span>}
-        {item.inbox && <Inbox size={16} className="subtle" aria-label="在收集箱中"/>}
+        {item.pinned && <span role="img" aria-label={coreTerms[locale].pinned}><Mark size={14} className="pin"/></span>}
+        {item.inbox && <Inbox size={16} className="subtle" aria-label={m.inInbox}/>}
       </div>
       {item.reason ? <div className="meta match" title={item.host}>
         <span className="truncate">{item.reason}</span><span className="truncate"><bdi dir="ltr">{address}</bdi></span>
@@ -170,16 +174,18 @@ const RowContents = memo(function RowContents({
           <span className="separator"> · </span></>}{tools ? <bdi dir="ltr">{density==='compact' ? new URL(item.host).host : address.replace(/^https?:\/\//,'')}</bdi> : item.host}
       </div>}
     </div>
-    <span className="sr-only">完整归属：{item.groups.length ? item.groups.map(id => collections[id].name).join('、') : '未归类'}</span>
+    <span className="sr-only">{formatMessage(m.memberships,{
+      names:item.groups.length ? item.groups.map(id=>collections[id].name).join(m.separator) : coreTerms[locale].uncategorized,
+    })}</span>
     <div className="membership" aria-hidden="true">
       {'deletedAt' in item && typeof item.deletedAt==='string' && <time dateTime={item.deletedAt}>
-        {new Date(item.deletedAt).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})}
+        {new Date(item.deletedAt).toLocaleDateString(locale,{month:'short',day:'numeric'})}
       </time>}
       {shown.length > 0 && <Membership group={shown[0]}/>}
       {shown.length > 1 && <span className="subtle shrink-0">+{shown.length - 1}</span>}
     </div>
     {tools && <LibraryColumns key={item.host} item={item} tabIndex={tabIndex} selecting={selecting}/>}
-    <button className="more plain icon" aria-label={'更多操作 ' + item.title} title="更多操作"
+    <button className="more plain icon" aria-label={formatMessage(m.moreFor,{title:item.title})} title={m.more}
       aria-haspopup="menu" aria-expanded={menuOpen} tabIndex={tabIndex}
       onClick={e => setMenu(menuOpen ? null : {item,origin:e.currentTarget})}>
       <Ellipsis size={18}/>
@@ -198,6 +204,7 @@ export function ResourceList({ items, pool, collection, density, current, view, 
   selection: Selection, actions: Actions, font?: string, listRef?: React.RefObject<HTMLDivElement | null>
   coverRef?: React.RefObject<((layer: HTMLElement) => void) | null>
 }) {
+  const m=uiMessages(useLocale())
   const [active, setActive] = useState(items[0]?.id)
   const tabStop=items.some(item=>item.id===active) ? active : items[0]?.id
   const scrolledAway = useRef<HTMLElement | null>(null)
@@ -361,7 +368,7 @@ export function ResourceList({ items, pool, collection, density, current, view, 
     <div className="row-track" data-sorting={!!sort}>
       {pool ? groups : children}
       {sort && <div className="pin-slot" aria-hidden="true" style={{top:sort.to*sort.height+2,height:sort.height-4}}>
-        <ArrowRight size={14}/>第 {sort.to+1} 位
+        <ArrowRight size={14}/>{formatMessage(m.position,{number:sort.to+1})}
       </div>}
     </div>
   </div>

@@ -73,19 +73,28 @@ sealed class TrayMenu : ContextMenuStrip
     {
         Font=new Font("Microsoft YaHei UI",10);
         Padding=new Padding(6,6,6,6);
-        ToolStripMenuItem Add(string title,string name,Action run)
+        ToolStripMenuItem Add(string name,Action run)
         {
-            var item=new ToolStripMenuItem(title,null,(_,_)=>run()) {Name=name,Padding=new Padding(6,7,10,7)};
+            var item=new ToolStripMenuItem("",null,(_,_)=>run()) {Name=name,Padding=new Padding(6,7,10,7)};
             Items.Add(item);
             return item;
         }
-        Add("打开资源库","library",()=>open("library"));
-        Add("打开首页","home",()=>open("home"));
-        Quick=Add("快捷收藏","quick",quick);
+        Add("library",()=>open("library"));
+        Add("home",()=>open("home"));
+        Quick=Add("quick",quick);
         Items.Add(new ToolStripSeparator());
-        Add("设置","settings",()=>open("settings"));
-        exitItem=Add("退出 Foltide","exit",exit);
+        Add("settings",()=>open("settings"));
+        exitItem=Add("exit",exit);
         Opened+=(_,_)=>anchor=Location;
+    }
+
+    public void ApplyLocale(string locale)
+    {
+        Items["library"]!.Text=DesktopLocale.OpenLibrary.In(locale);
+        Items["home"]!.Text=DesktopLocale.OpenHome.In(locale);
+        Quick.Text=DesktopLocale.QuickCollect.In(locale);
+        Items["settings"]!.Text=DesktopLocale.Settings.In(locale);
+        exitItem.Text=DesktopLocale.Exit.In(locale);
     }
 
     public void ApplyTheme(string mode)
@@ -108,6 +117,7 @@ sealed class TrayMenu : ContextMenuStrip
     public new static Bitmap Capture(string mode)
     {
         using var menu=new TrayMenu(_=>{},()=>{},()=>{});
+        menu.ApplyLocale(DesktopLocale.Current);
         menu.ApplyTheme(mode);
         menu.Quick.ShortcutKeyDisplayString="Ctrl+Alt+F";
         menu.Size=menu.GetPreferredSize(Size.Empty);
@@ -156,6 +166,7 @@ sealed class ExitPrompt : Form
 {
     readonly Font promptFont=new("Microsoft YaHei UI",10);
     readonly Font questionFont;
+    public Action ApplyLocale { get; }
 
     sealed class Choice(Color normal,Color hover,Color ring,bool closeIcon=false) : Button
     {
@@ -207,21 +218,18 @@ sealed class ExitPrompt : Form
         Font=promptFont;
         questionFont=new Font(promptFont,FontStyle.Bold);
         var question=new Label {
-            Text=pending ? "还有待核对的收藏，退出 Foltide？" : "放弃草稿并退出 Foltide？",
             TextAlign=ContentAlignment.MiddleLeft,Font=questionFont
         };
         var warning=new Label {
-            Text="退出会丢失草稿和核对记录，不会撤销可能已完成的写入。",
             ForeColor=colors["secondary"],Visible=pending
         };
         var cancel=new Choice(BackColor,colors["hover"],ring) {
-            Text="取消",DialogResult=DialogResult.Cancel,TabIndex=0
+            DialogResult=DialogResult.Cancel,TabIndex=0
         };
         var discard=new Choice(colors["destructive"],ControlPaint.Dark(colors["destructive"],0.08f),colors["primary-foreground"]) {
-            Text="放弃并退出",DialogResult=DialogResult.Yes,TabIndex=1,ForeColor=colors["primary-foreground"]
+            DialogResult=DialogResult.Yes,TabIndex=1,ForeColor=colors["primary-foreground"]
         };
         var close=new Choice(BackColor,colors["hover"],ring,closeIcon:true) {
-            AccessibleName="关闭确认",
             ForeColor=colors["secondary"],DialogResult=DialogResult.Cancel,TabIndex=2
         };
         Controls.AddRange([question,warning,cancel,discard,close]);
@@ -231,20 +239,31 @@ sealed class ExitPrompt : Form
         void Arrange()
         {
             int D(int n)=>LogicalToDeviceUnits(n);
+            bool english=DesktopLocale.Current=="en";
             int height=pending ? 162 : 110;
-            ClientSize=new Size(D(332),D(height));
-            question.SetBounds(D(16),D(12),D(268),D(32));
-            warning.SetBounds(D(16),D(48),D(300),D(54));
-            close.SetBounds(D(288),D(12),D(32),D(32));
-            cancel.SetBounds(D(148),D(height-49),D(60),D(34));
-            discard.SetBounds(D(216),D(height-49),D(100),D(34));
+            int width=english ? 382 : 332;
+            int action=english ? 136 : 100;
+            ClientSize=new Size(D(width),D(height));
+            question.SetBounds(D(16),D(12),D(width-64),D(32));
+            warning.SetBounds(D(16),D(48),D(width-32),D(54));
+            close.SetBounds(D(width-44),D(12),D(32),D(32));
+            cancel.SetBounds(D(width-action-96),D(height-49),D(72),D(34));
+            discard.SetBounds(D(width-action-16),D(height-49),D(action),D(34));
             using var outline=new GraphicsPath();
             outline.AddRoundedRectangle(ClientRectangle,new Size(D(10),D(10)));
             var before=Region;
             Region=new Region(outline);
             before?.Dispose();
         }
-        Arrange();
+        ApplyLocale=()=>{
+            question.Text=pending ? DesktopLocale.PendingExit.Text : DesktopLocale.DiscardExit.Text;
+            warning.Text=DesktopLocale.ExitWarning.Text;
+            cancel.Text=DesktopLocale.Cancel.Text;
+            discard.Text=DesktopLocale.Discard.Text;
+            close.AccessibleName=DesktopLocale.CloseDialog.Text;
+            Arrange();
+        };
+        ApplyLocale();
         Load+=(_,_)=>Arrange();
         DpiChanged+=(_,_)=>BeginInvoke(Arrange);
     }
@@ -318,7 +337,7 @@ sealed class Integration : Control
         {
             if (hotkey!="") UnregisterHotKey(Handle,HotkeyId);
             hotkey=menu.SetShortcut(prefs.QuickHotkey,(modifiers,key)=>RegisterHotKey(Handle,HotkeyId,modifiers,key));
-            if (hotkey!=prefs.QuickHotkey) Warn("快捷键可能已被占用。请更换组合，或从托盘打开快捷收藏。");
+            if (hotkey!=prefs.QuickHotkey) Warn(DesktopLocale.HotkeyTaken.Text);
         }
         if (login==prefs.LaunchAtLogin) return;
         try
@@ -330,7 +349,7 @@ sealed class Integration : Control
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
         {
-            Warn("未能更改登录启动项，请检查当前用户权限。");
+            Warn(DesktopLocale.LoginError.Text);
         }
     }
 

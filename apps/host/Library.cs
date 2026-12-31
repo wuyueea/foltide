@@ -56,7 +56,7 @@ sealed partial class Library : IDisposable
         // An unreadable preference must not silently change a direct-only request to system proxy.
         lock (gate)
         {
-            try { return VerifiedPreferences().SiteIconProxy=="direct" ? SiteIconProxyMode.Direct : SiteIconProxyMode.System; }
+            try { return VerifiedPreferences().EffectiveSiteIconProxy()=="direct" ? SiteIconProxyMode.Direct : SiteIconProxyMode.System; }
             catch (Exception e) when (e is JsonException or UnauthorizedAccessException)
             {
                 throw new InvalidDataException("无法读取站标获取网络设置。",e);
@@ -407,18 +407,30 @@ sealed partial class Library : IDisposable
     static readonly string CurrentResources =
         $"CREATE TABLE resources ({Columns}, {string.Join(", ", Extras)}) STRICT";
 
-    // Publish only a closed, committed database. Never replace another file.
-    static void Initialize(string path)
+    // Publish the verified database last. A failed preference write must not
+    // leave a new library that the next open would mistake for a legacy one.
+    void Initialize(string path)
     {
         var staging = path + "." + Guid.NewGuid() + ".new";
         File.Open(staging, FileMode.CreateNew).Dispose();
-        using (var connection = Open(staging))
+        try
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = $"BEGIN; {CurrentResources}; {Receipts}; PRAGMA application_id=0x464F4C54; {UpgradeToV3} COMMIT;";
-            command.ExecuteNonQuery();
+            using (var connection = Open(staging))
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = $"BEGIN; {CurrentResources}; {Receipts}; PRAGMA application_id=0x464F4C54; {UpgradeToV3} COMMIT;";
+                command.ExecuteNonQuery();
+                EnsureSchema(connection,staging);
+            }
+            WritePreferences(Preferences.NewLibraryDefaults,overwrite:false);
+            try { File.Move(staging,path); }
+            catch
+            {
+                RemoveTemporary(PreferencesPath);
+                throw;
+            }
         }
-        File.Move(staging,path);
+        finally { RemoveStaging(staging); }
     }
 
     const string Projection = """

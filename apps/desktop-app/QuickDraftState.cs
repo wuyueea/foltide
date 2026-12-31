@@ -10,8 +10,8 @@ sealed partial class QuickWindow
     readonly bool integrate;
     readonly System.Windows.Forms.Timer delay=new() {Interval=250},successTimer=new() {Interval=1200};
     string url="",title="",note="",sourceName="",sourceUrl="",filter="",tagInput="";
-    string urlError="",sourceError="",filterError="",tagError="",iconError="";
-    string mode="",notice="",expanded="",theme="";
+    DesktopMessage? urlError,sourceError,filterError,tagError,iconError,notice;
+    string mode="",expanded="",theme="";
     bool checkingResult,iconUpdated,writing,confirming,clipboardEnabled,fetching,inbox;
     int generation,request,seq;
     Task operation=Task.CompletedTask;
@@ -34,7 +34,7 @@ sealed partial class QuickWindow
     bool Occupied=>!ShowPending && (mode=="deleted" || lookup?.State=="deleted");
     bool IconBlocked=>Occupied || lookup?.State!="none";
     bool IconEnabled=>ValidAddress && !fetching && catalog!=null && !Pending && !writing && !IconBlocked;
-    string? InvalidChoice=>filterError!=""?"filter":tagError!=""?"tags":null;
+    string? InvalidChoice=>filterError!=null?"filter":tagError!=null?"tags":null;
     bool SaveEnabled=>!writing && !fetching && (Pending || InvalidChoice==null &&
         (mode=="failed" || lookup?.State!="deleted" && (!Existing || HasSelection || inbox || tagInput!="" || BodyEdited)));
     bool CanOpen=>MessageText!="" && (ShowPending || mode is "saved" or "retained" or "deleted" ||
@@ -76,11 +76,18 @@ sealed partial class QuickWindow
         },RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
     string? ReadOnlyTitle=>Existing && !ShowBody ? DisplayTitle(lookup!.Item!) : null;
-    string MessageText=>ShowPending ? "写入结果待核对 · "+session.Pending!.Url :
-        filterError!="" ? filterError : tagError!="" ? tagError :
-        mode=="saved" && savedItem!=null ? notice+" · "+DisplayTitle(savedItem) :
-        notice!="" ? notice : lookup?.State=="deleted" ? "该资源已在回收站。" :
-        Existing ? "已收藏，可追加归属。" : "";
+    string MessageText
+    {
+        get
+        {
+            if (ShowPending) return DesktopLocale.Pending.Text+" · "+session.Pending!.Url;
+            if ((filterError ?? tagError) is { } error) return error.Text;
+            if (mode=="saved" && savedItem!=null) return notice?.Text+" · "+DisplayTitle(savedItem);
+            if (notice is { } current) return current.Text;
+            if (lookup?.State=="deleted") return DesktopLocale.InTrash.Text;
+            return Existing ? DesktopLocale.Existing.Text : "";
+        }
+    }
 
     // Match the browser's URL.origin for color only. Never rewrite the URL.
     int SiteColor
@@ -102,9 +109,9 @@ sealed partial class QuickWindow
         {
             case "url":
                 if (url==value) return;
-                if (urlError!="") SetMessage("","");
+                if (urlError!=null) SetMessage("");
                 url=value;
-                urlError="";
+                urlError=null;
                 generation++; request++;
                 fetching=false;
                 ResetIconState();
@@ -118,13 +125,13 @@ sealed partial class QuickWindow
             case "title": title=value; break;
             case "sourceName": sourceName=value; break;
             case "sourceUrl":
-                if (sourceError!="") SetMessage("","");
-                sourceError="";
+                if (sourceError!=null) SetMessage("");
+                sourceError=null;
                 sourceUrl=value;
                 break;
             case "note": note=value; break;
-            case "filter": filter=value; filterError=""; break;
-            case "tagInput": tagInput=value; tagError=""; break;
+            case "filter": filter=value; filterError=null; break;
+            case "tagInput": tagInput=value; tagError=null; break;
             default: return;
         }
         Edited();
@@ -132,11 +139,11 @@ sealed partial class QuickWindow
     void Edited()
     {
         savedItem=null;
-        if (!Pending && mode!="failed") SetMessage("","");
+        if (!Pending && mode!="failed") SetMessage("");
         if (!HasSelection && expected==null) boundLibrary=null;
         if (HasSelection) boundLibrary??=catalog?.LibraryId;
     }
-    void SetMessage(string state,string value)
+    void SetMessage(string state,DesktopMessage? value=null)
     {
         mode=state;
         notice=value;
@@ -150,13 +157,13 @@ sealed partial class QuickWindow
         request++;
         generation++;
         url=title=note=sourceName=sourceUrl=filter=tagInput=expanded="";
-        urlError=sourceError=filterError=tagError="";
+        urlError=sourceError=filterError=tagError=null;
         selectedGroups.Clear(); selectedTags.Clear(); newGroups.Clear(); newTags.Clear();
         lookup=null;
         savedItem=null;
         image=expected=boundLibrary=null;
         session.Clear();
-        SetMessage(Pending?"unknown":"","");
+        SetMessage(Pending?"unknown":"");
         Push("url");
     }
 
@@ -182,7 +189,7 @@ sealed partial class QuickWindow
             if (IsDisposed || version!=request) return;
             if (boundLibrary!=null && boundLibrary!=status.LibraryId)
             {
-                SetMessage("failed","资源库已更换，请核对原归属。");
+                SetMessage("failed",DesktopLocale.LibraryChanged);
                 return;
             }
             catalog=status;
@@ -193,7 +200,7 @@ sealed partial class QuickWindow
             if (IsDisposed || version!=request || address!=Address) return;
             if (expected!=null && expected!=found.Item?.Id)
             {
-                SetMessage("failed","原收藏已变化，请核对目标。");
+                SetMessage("failed",DesktopLocale.ResourceChanged);
                 return;
             }
             lookup=found;
@@ -210,7 +217,7 @@ sealed partial class QuickWindow
         }
         catch (Exception e) when (ServiceError(e))
         {
-            if (version==request && !Pending) SetMessage("offline","本机服务未连接，草稿仅保留在此窗口。");
+            if (version==request && !Pending) SetMessage("offline",DesktopLocale.Offline);
         }
         finally
         {
@@ -240,7 +247,7 @@ sealed partial class QuickWindow
     {
         successTimer.Stop();
         iconUpdated=false;
-        iconError="";
+        iconError=null;
     }
 
     async Task FetchIcon(Func<string,string,Task<IconResult>>? offline=null)
@@ -267,7 +274,7 @@ sealed partial class QuickWindow
         {
             if (version==generation && !IsDisposed && !IconBlocked)
             {
-                iconError="获取失败，已保留原图标。";
+                iconError=DesktopLocale.IconError;
             }
         }
         finally
@@ -289,25 +296,55 @@ sealed partial class QuickWindow
         var map=group?selectedGroups:selectedTags;
         var name=group?Groups.FirstOrDefault(x=>x.Id==id)?.Name:AvailableTags.FirstOrDefault(x=>x.Id==id)?.Name;
         if (!map.Remove(id) && name!=null) map[id]=name;
+        if (group) filterError=null;
         Edited();
         Push(group?"filter":"tags");
     }
 
+    // Match the host's collection editor and JavaScript trim, including U+FEFF.
+    static readonly char[] GroupEdges = (" \t\n\v\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
+        "\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF").ToCharArray();
+    static string GroupKey(string value)
+    {
+        // Match the ASCII letter mappings in host/Names.cs missing from older Windows ICU.
+        var text=new StringBuilder();
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (rune.Value is >= 0x1CCD6 and <= 0x1CCEF) text.Append((char)('A'+rune.Value-0x1CCD6));
+            else if (rune.Value==0xA7F1) text.Append('S');
+            else if (rune.Value!=0x200B) text.Append(rune.ToString());
+        }
+        return text.ToString().Normalize(NormalizationForm.FormKC).Trim(GroupEdges).ToLowerInvariant();
+    }
+
     void PickGroup(string value)
     {
-        string name=Clean(value);
+        string name=value.Replace("\u200B","").Trim(GroupEdges);
         if (name=="") return;
-        if (name.EnumerateRunes().Count()>40 || name is "全部资源" or "已固定" or "收集箱" or "最近收藏" or "回收站")
+        var key=GroupKey(name);
+        // Different legacy keys can normalize to the same spelling today.
+        var existing=Groups.FirstOrDefault(g=>g.Name==name);
+        if (existing==null)
         {
-            filterError="请换用 40 字以内的非系统集合名。"; Push("filter"); return;
+            var matches=Groups.Where(g=>GroupKey(g.Name)==key).Take(2).ToArray();
+            if (matches.Length>1)
+            {
+                filterError=DesktopLocale.AmbiguousCollection; Push("filter"); return;
+            }
+            existing=matches.FirstOrDefault();
         }
-        var existing=Groups.FirstOrDefault(g=>Key(g.Name)==Key(name));
         if (existing!=null)
         {
             if (!OriginalGroup(existing.Id)) selectedGroups[existing.Id]=existing.Name;
         }
-        else if (!newGroups.Any(group=>Key(group)==Key(name))) newGroups.Add(name);
-        filter=filterError="";
+        else if (name.EnumerateRunes().Count()>40 ||
+            key is "全部资源" or "已固定" or "收集箱" or "最近收藏" or "回收站" or
+                "all resources" or "pinned" or "inbox" or "recent" or "trash")
+        {
+            filterError=DesktopLocale.InvalidCollection; Push("filter"); return;
+        }
+        else if (!newGroups.Any(group=>GroupKey(group)==key)) newGroups.Add(name);
+        filter=""; filterError=null;
         Edited();
         Push("filter");
     }
@@ -318,11 +355,11 @@ sealed partial class QuickWindow
         if (names.Any(name=>name.EnumerateRunes().Count()>40))
         {
             tagInput=value.ReplaceLineEndings("，");
-            tagError="每个标签最多 40 个字。";
+            tagError=DesktopLocale.TagTooLong;
             Push();
             return false;
         }
-        tagError="";
+        tagError=null;
         foreach (var name in names)
         {
             if (TagNames.Any(x=>Key(x)==Key(name))) continue;
@@ -354,13 +391,13 @@ sealed partial class QuickWindow
             if (shift && !OriginalInbox) inbox=true;
             if (tagInput.Length>0 && !AcceptTags(tagInput)) return;
             session.SetDraft(ReadDraft());
-            urlError=ValidAddress?"":"请检查网址，已保留草稿。";
+            urlError=ValidAddress?null:DesktopLocale.InvalidUrl;
             sourceError=sourceUrl.Length>2048 || sourceUrl.Length>0 && ResourceAddress.Parse(sourceUrl)==null
-                ? "请检查来源网址，已保留草稿。" : "";
-            if (urlError!="" || sourceError!="")
+                ? DesktopLocale.InvalidSource : null;
+            if (urlError!=null || sourceError!=null)
             {
-                expanded=urlError!=""?"":"source";
-                SetMessage("failed",urlError!=""?urlError:sourceError);
+                expanded=urlError!=null?"":"source";
+                SetMessage("failed",urlError ?? sourceError);
                 Push("retry");
                 return;
             }
@@ -386,10 +423,12 @@ sealed partial class QuickWindow
         if (reply.State=="busy") return;
         if (reply.State=="ignored")
         {
-            string outcome=reply.Receipt?.State switch {
-                "active"=>"上一条已收藏", "deleted"=>"上一条在回收站", _=>"上一条未找到写入回执"
+            var outcome=reply.Receipt?.State switch {
+                "active"=>DesktopLocale.PreviousSaved,
+                "deleted"=>DesktopLocale.PreviousDeleted,
+                _=>DesktopLocale.PreviousMissing
             };
-            SetMessage("checked",outcome+"，当前草稿已保留。");
+            SetMessage("checked",outcome);
             savedItem=null;
             // Lookup was paused while checking the previous capture. Its
             // receipt may also have made a previously new address existing.
@@ -400,7 +439,7 @@ sealed partial class QuickWindow
         }
         if (checking && reply.State=="failed" && !Draft)
         {
-            SetMessage("missing","上一条未找到写入回执。");
+            SetMessage("missing",DesktopLocale.NoPreviousReceipt);
             Push(Visible?"url":null);
             return;
         }
@@ -418,7 +457,7 @@ sealed partial class QuickWindow
             lookup=new("active",active.Item,active.Groups ?? [],active.Tags ?? [],active.Inbox,lookup?.Icon);
             await RefreshCatalog();
         }
-        SetMessage(reply.State,reply.Message);
+        SetMessage(reply.State,reply.Notice);
         Push(!Visible?null:reply.State switch {"failed"=>"retry","unknown"=>"check",_=>"url"});
     }
 
@@ -433,7 +472,7 @@ sealed partial class QuickWindow
         catch (Exception e) when (ServiceError(e))
         {
             if (IsDisposed) return;
-            SetMessage(Pending?"unknown":"failed",Pending?"写入结果待核对":"本机服务未连接，已保留草稿。");
+            SetMessage(Pending?"unknown":"failed",Pending?DesktopLocale.Pending:DesktopLocale.Disconnected);
             Push(!Visible?null:Pending?"check":"retry");
         }
     }

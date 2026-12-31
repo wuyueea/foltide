@@ -5,6 +5,7 @@
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "check:docs": "node tools/check-docs.mjs",
     "build:web": "vite build apps/web --config vite.config.ts",
     "build:quick": "vite build apps/desktop-app/quick-ui --config vite.config.ts",
     "restore:desktop": "node -e \"import('./tools/host.mjs').then(m=>m.restoreDesktop())\"",
@@ -12,13 +13,15 @@
     "build:desktop": "node -e \"import('./tools/host.mjs').then(m=>m.buildDesktop())\"",
     "build": "pnpm typecheck && pnpm build:web && pnpm build:quick && pnpm build:host && pnpm build:desktop",
     "library": "node tools/library.mjs",
+    "test:smoke": "node tools/test.mjs smoke",
     "test:host": "node tools/test.mjs host",
     "test:web": "node tools/test.mjs web",
     "test:extension": "node tools/test.mjs extension",
     "test:desktop": "pnpm build:quick && pnpm build:desktop && node tools/test.mjs desktop",
     "test:desktop:fast": "pnpm build:quick && pnpm build:desktop && node tools/test.mjs desktop --test-skip-pattern=便携目录",
     "test": "pnpm build:quick && pnpm build:desktop && node tools/test.mjs all",
-    "package:portable": "node tools/standalone.mjs"
+    "package:portable": "node tools/release/portable.mjs",
+    "package:extension": "node tools/release/extension.mjs"
   },
   "dependencies": {
     "@base-ui/react": "1.10.0",

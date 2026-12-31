@@ -68,11 +68,17 @@ input[aria-invalid=true]:not([type=checkbox]), .tag-editor-box[aria-invalid=true
 }
 .site-slot {
   flex: none; width: var(--site); height: var(--site); display: grid; place-items: center;
-  border-radius: var(--radius); color: var(--muted-foreground);
+  grid-template: 100% / 100%; overflow: hidden; border-radius: var(--radius); color: var(--muted-foreground);
 }
-.site-slot img { width: auto; height: auto; max-width: 100%; max-height: var(--site); object-fit: contain }
+.site-slot img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain }
+.site-slot:is([data-backing=light],[data-backing=dark]) { padding: 2px }
 .site-slot[data-backing=light] { background: color-mix(in srgb, var(--foreground) 75%, var(--background)) }
 .site-slot[data-backing=dark] { background: color-mix(in srgb, var(--foreground) 43%, var(--background)) }
+.site-slot[data-backing=outline] { position: relative }
+.site-slot[data-backing=outline]::after {
+  content: ''; position: absolute; inset: 0; place-self: stretch; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 28%, transparent);
+}
 .site-letter {
   width: 20px; height: 20px; border-radius: 5px; text-align: center; font: 600 12px/20px var(--latin-b), var(--cjk);
   color: var(--collection-ink); background: color-mix(in srgb, currentColor 14%, var(--background));
@@ -82,6 +88,7 @@ input[aria-invalid=true]:not([type=checkbox]), .tag-editor-box[aria-invalid=true
   padding: 0 0 0 9px; border-radius: 0; gap: 4px; font-size: 12px;
   color: var(--ring); font-weight: 510; white-space: nowrap;
 }
+:lang(en) #getIcon { width: 102px }
 #getIcon:disabled { color: var(--muted-foreground) }
 #getIcon:hover:enabled { background: transparent; color: var(--primary-hover) }
 #icon-error { color: var(--destructive); font-size: 12.5px; margin: 0 0 10px }
@@ -130,6 +137,9 @@ textarea { height: 74px; resize: vertical; padding-block: 7px; max-height: 180px
 main > .notice { margin-inline: var(--inset); animation: enter 160ms var(--ease) }
 .notice[data-tone=warning] { color: var(--site-amber); background: var(--amber-surface) }
 .notice[data-tone=error] { color: var(--destructive); background: var(--danger-surface) }
+:lang(en) .notice span { white-space: normal; overflow-wrap: anywhere; max-height: 4.5em; overflow-y: auto }
+:lang(en) .fields { grid-template-columns: 50px minmax(0, 1fr) }
+:lang(en) #tags { flex-basis: 130px; min-width: min(130px,100%) }
 .notice button { min-height: 24px; font-size: 12px; color: inherit; padding-inline: 4px }
 main > footer {
   flex: none; border-top: 1px solid var(--divider); height: 56px; padding-inline: var(--inset); gap: 8px;
@@ -163,7 +173,7 @@ footer input { accent-color: var(--primary); width: 15px; height: 15px; margin: 
   :root { --inset: 12px }
   header { padding-right: 8px }
   .fields { grid-template-columns: 38px minmax(0, 1fr) }
-  #getIcon { width: 25px; padding-inline: 7px 1px; gap: 0 }
+  #getIcon, :lang(en) #getIcon { width: 25px; padding-inline: 7px 1px; gap: 0 }
   #getIcon svg { width: 16px; height: 16px }
   #getIcon span { display: none }
 }

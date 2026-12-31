@@ -8,13 +8,17 @@ import { join } from 'node:path'
 import { browserPort, dev, startHost } from '../../tools/host.mjs'
 import { openLibrary } from '../../tools/browser.mjs'
 
-async function launch(t,id = crypto.randomUUID(),create = true,prepare) {
+async function launch(t,id = crypto.randomUUID(),create = true,prepare,options) {
   const host = await startHost(id,create)
   t.after(() => host.stop())
-  const browser = await openLibrary(host,true,prepare)
+  const browser = await openLibrary(host,true,prepare,options)
   t.after(() => browser.close())
   browser.page.setDefaultTimeout(12000)
   return {host,id,...browser}
+}
+
+function launchPersistent(t,id,create,prepare) {
+  return launch(t,id,create,prepare,{persistent:true})
 }
 
 test('C · 受控原页连续刷新可再次读取新库且只兑换一次启动票据', async t => {
@@ -94,7 +98,7 @@ async function exited(pid) {
 
 test('C · 全新配置重启同库后首次加载即读回并真正打开原网址', async t => {
   const target = await destination(t)
-  const before = await launch(t)
+  const before = await launchPersistent(t)
   const firstPid = await browserPid(before.context)
   const result = before.page.waitForResponse(before.host.origin+'/api/save')
   await capture(before.page,target.address)
@@ -110,7 +114,7 @@ test('C · 全新配置重启同库后首次加载即读回并真正打开原网
   await assert.rejects(fetch(before.host.origin))
   let initial
   let writes = 0
-  const after = await launch(t,before.id,false,page => {
+  const after = await launchPersistent(t,before.id,false,page => {
     page.on('request',r => { if (r.url().endsWith('/api/save')) writes++ })
     initial = page.waitForResponse(r => r.url().endsWith('/api/list'))
   })
@@ -258,7 +262,15 @@ test('C · 受控启动入口可通过终端退出并再次打开原库', async 
   const {createInterface} = await import('node:readline')
   const id = crypto.randomUUID()
   for (const mode of ['--create','--open']) {
+    if (mode==='--open') {
+      // The launcher must also reach readiness with a saved language override.
+      const {readFile,writeFile}=await import('node:fs/promises')
+      const path=join(dev,'tests',id,'preferences.json')
+      const prefs=JSON.parse(await readFile(path,'utf8'))
+      await writeFile(path,JSON.stringify({...prefs,language:'en'}))
+    }
     const child = spawn(process.execPath,['tools/library.mjs',mode,'--isolate',id],{
+      env:{...process.env,FOLTIDE_BROWSER_POOL:'0'},
       stdio:['pipe','pipe','inherit'],windowsHide:true,
     })
     const closed = once(child,'close')
@@ -374,7 +386,7 @@ async function sandboxStatus(context,headless) {
 }
 
 test('C · 无头自动化的专用 Chrome 也启用渲染沙箱', async t => {
-  const {context} = await launch(t)
+  const {context} = await launchPersistent(t)
   await sandboxStatus(context,true)
 })
 
@@ -382,7 +394,7 @@ test('C · 专用有窗口 Chrome 在沙箱内收藏并打开本机目标，关�
   const target = await destination(t)
   const host = await startHost(crypto.randomUUID(),true)
   t.after(() => host.stop())
-  const {context,page,profile,close} = await openLibrary(host)
+  const {context,page,profile,close} = await openLibrary(host,false,undefined,{locale:'zh-CN'})
   t.after(close)
   const pid = await sandboxStatus(context,false)
   await capture(page,target.address)
@@ -614,7 +626,7 @@ async function checkLauncherExit(action) {
   const args = ['--import','./tests/support/launch-observer.mjs','tools/library.mjs','--create','--isolate',id]
   if (headed) args.push('--headed')
   const child = spawn(process.execPath,args,{
-    env:{...process.env,FOLTIDE_TEST_CLOSE:!headed && typeof action === 'string' ? action : ''},
+    env:{...process.env,FOLTIDE_BROWSER_POOL:'0',FOLTIDE_TEST_CLOSE:!headed && typeof action === 'string' ? action : ''},
     stdio:['pipe','pipe','inherit','ipc'],windowsHide:true,
   })
   const stopped = once(child,'close')
@@ -1060,7 +1072,7 @@ test('C · 收藏断线后原页刷新仅核对历史，改址并重新收藏原
 
 test('C · 编辑退出后新配置首次读回六字段、同一身份并打开新地址', async t => {
   const target = await destination(t)
-  const first = await launch(t)
+  const first = await launchPersistent(t)
   const browser = await browserPid(first.context)
   const result = first.page.waitForResponse('**/api/save')
   await capture(first.page,url)
@@ -1091,7 +1103,7 @@ test('C · 编辑退出后新配置首次读回六字段、同一身份并打开
   await exited(browser)
   await exited(first.host.pid)
   let list
-  const after = await launch(t,first.id,false,page => { list = page.waitForResponse('**/api/list') })
+  const after = await launchPersistent(t,first.id,false,page => { list = page.waitForResponse('**/api/list') })
   assert.notEqual(first.profile,after.profile)
   assert.notEqual(first.host.pid,after.host.pid)
   assert.notEqual(browser,await browserPid(after.context))

@@ -36,16 +36,20 @@ async function fixture(t) {
   }
   let browser
   async function open() {
-    await browser?.close()
-    await running.stop()
-    const live = await startHost(id, false)
-    running = live
-    t.after(() => live.stop())
-    browser = await openLibrary(live, true, page => {
-      page.on('request', req => {
-        if (req.url() === live.origin + '/api/list') token = req.headers().authorization.slice('Bearer '.length)
+    if (browser) {
+      await browser.close()
+      await running.stop()
+      const live = await startHost(id, false)
+      running = live
+      t.after(() => live.stop())
+      browser = await openLibrary(live, true, page => {
+        page.on('request', req => {
+          if (req.url() === live.origin + '/api/list') token = req.headers().authorization.slice('Bearer '.length)
+        })
       })
-    })
+    } else {
+      browser = await openLibrary(host, true, undefined, { token })
+    }
     const view = browser
     t.after(() => view.close())
     view.page.setDefaultTimeout(10000)

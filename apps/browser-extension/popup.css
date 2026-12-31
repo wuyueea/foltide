@@ -55,7 +55,7 @@ svg {
   fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;
 }
 header,footer,summary,.headline,#identity,#inboxLabel,dialog>div { display:flex; align-items:center }
-header,#actions { flex:none }
+header,#actions,#consentActions { flex:none }
 button,input,textarea { padding:0; border:0; background:none; font:inherit; color:inherit }
 button,a,summary {
   border-radius:6px; color:var(--soft); cursor:pointer; user-select:none; white-space:nowrap;
@@ -87,6 +87,11 @@ body:has(#menu:popover-open) #menuToggle { color:var(--mark); background:var(--w
 }
 #skeleton b:first-child { width:60% }
 body:has(#skeleton:not([hidden])) main { padding:0 }
+#consent { color:var(--soft); line-height:1.65 }
+#consent:focus-visible { outline:2px solid var(--mark); outline-offset:3px; border-radius:4px }
+#consent strong { color:var(--ink); font-weight:600 }
+#consent p+p { margin-top:10px }
+#consent a { --size:14px; color:var(--mark); margin-top:6px; padding-inline:3px }
 
 /* Site, current page and append-only identity. */
 #identity { gap:11px; padding:2px 0 var(--identity-pad) }
@@ -94,7 +99,7 @@ body:has(#skeleton:not([hidden])) main { padding:0 }
 .summary #identity { padding-bottom:4px }
 #identity>div { flex:1 }
 #identity strong,.record strong { font-size:14px; font-weight:565 }
-#identity:has(#getIcon:not([hidden])) strong,summary span,.choices button span {
+#identity:has(#getIcon:not([hidden])) strong,summary span:not([data-i18n]),.choices button span {
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
 small { display:block; font-size:12px; color:var(--dim); line-height:1.5 }
@@ -120,16 +125,32 @@ small { display:block; font-size:12px; color:var(--dim); line-height:1.5 }
 :is(#site,.site)[data-color="5"] { color:light-dark(#476832,#b2e546); background:light-dark(#e6f1da,#293a24) }
 #site:has(canvas) {
   grid-template:100% / 100%; background:transparent; overflow:hidden;
-  --dark-icon-bg:color-mix(in srgb,var(--ink) 75%,var(--bg));
-  --light-icon-bg:color-mix(in srgb,var(--ink) 43%,var(--bg));
 }
-:root[data-theme="dark"] #site[data-contrast-dark="true"] { background:var(--dark-icon-bg); padding:2px }
-:root[data-theme="light"] #site[data-contrast-light="true"] { background:var(--light-icon-bg); padding:2px }
+#site[data-full-bleed="false"] {
+  --icon-bg:light-dark(color-mix(in srgb,var(--ink) 43%,var(--bg)),color-mix(in srgb,var(--ink) 75%,var(--bg)));
+  --icon-pad:2px;
+}
+#site[data-full-bleed="true"] {
+  position:relative; --icon-bg:transparent; --icon-pad:0;
+  --icon-edge:inset 0 0 0 1px color-mix(in srgb,var(--ink) 28%,transparent);
+}
+:root[data-theme="dark"] #site[data-contrast-dark="true"],
+:root[data-theme="light"] #site[data-contrast-light="true"] {
+  background:var(--icon-bg); padding:var(--icon-pad); --icon-shadow:var(--icon-edge);
+}
 @media (prefers-color-scheme:dark) {
-  :root:not([data-theme="light"]) #site[data-contrast-dark="true"] { background:var(--dark-icon-bg); padding:2px }
+  :root:not([data-theme="light"]) #site[data-contrast-dark="true"] {
+    background:var(--icon-bg); padding:var(--icon-pad); --icon-shadow:var(--icon-edge);
+  }
 }
 @media (prefers-color-scheme:light) {
-  :root:not([data-theme="dark"]) #site[data-contrast-light="true"] { background:var(--light-icon-bg); padding:2px }
+  :root:not([data-theme="dark"]) #site[data-contrast-light="true"] {
+    background:var(--icon-bg); padding:var(--icon-pad); --icon-shadow:var(--icon-edge);
+  }
+}
+#site[data-full-bleed="true"]::after {
+  content:''; position:absolute; inset:0; place-self:stretch; border-radius:inherit; pointer-events:none;
+  box-shadow:var(--icon-shadow,none);
 }
 #site canvas {
   object-fit:contain; max-width:100%; max-height:100%;
@@ -171,10 +192,10 @@ input+input { margin-top:var(--source-gap) }
 input[type=checkbox] { width:15px; height:15px; margin:0; flex:none; accent-color:var(--accent) }
 details { border-top:1px solid var(--hair) }
 summary { height:var(--row); gap:9px; padding:0 5px; list-style:none; font-weight:500 }
-summary span { flex:1; text-align:right; color:var(--dim); font-weight:425; font-size:12.5px }
+summary span:not([data-i18n]) { flex:1; text-align:right; color:var(--dim); font-weight:425; font-size:12.5px }
 summary svg:last-child { --size:14px }
 details[open] summary svg:last-child { rotate:90deg }
-details[open] summary,details[open] summary span { color:var(--mark) }
+details[open] summary,details[open] summary span:not([data-i18n]) { color:var(--mark) }
 details>div { padding:var(--inner-pad) }
 .choices { --size:15px; margin-top:6px; max-height:var(--choices); overflow:auto }
 .choices button {
@@ -202,7 +223,7 @@ details>div { padding:var(--inner-pad) }
 #entry button:disabled { --size:12px }
 #suggestions { margin-top:5px }
 #suggestions .create { color:var(--mark) }
-#actions { gap:8px; border-top:1px solid var(--hair); min-height:var(--foot); padding:var(--foot-pad) 15px }
+#actions,#consentActions { gap:8px; border-top:1px solid var(--hair); min-height:var(--foot); padding:var(--foot-pad) 15px }
 #inboxLabel { gap:8px; cursor:pointer }
 .primary,.danger {
   height:33px; min-width:84px; padding:0 15px;
@@ -230,6 +251,7 @@ body:has(#menu:popover-open) { min-height:min(195px,var(--panel-max,600px)) }
   --size:15px; display:flex; justify-content:flex-start; width:100%; height:33px;
   color:var(--ink); font-weight:470; gap:10px;
 }
+#menu:lang(en) { width:191px; left:min(141px,calc(100vw - 198px)) }
 #queueLabel { margin-left:auto }
 #menu hr { margin:4px 2px; border:0; border-top:1px solid var(--line) }
 #menu:has(#disconnect[hidden]) hr { display:none }

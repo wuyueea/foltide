@@ -1,3 +1,4 @@
+import {useMessages} from './messages'
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { Autocomplete } from '@base-ui/react/autocomplete'
@@ -37,6 +38,7 @@ function highlighted(text:string,words:string[]) {
 
 export function SearchSuggestions({input,query,candidate,setCandidate,changeQuery,clearSearch,enterResults,rows,
   rangeName,disabled,suggest,view,filters,index,range,convert,across}:Props) {
+  const m=useMessages()
   const anchor=useRef<HTMLDivElement>(null)
   const panel=useRef<HTMLDivElement>(null)
   const [narrow,setNarrow]=useState(()=>matchMedia('(width < 831px)').matches)
@@ -95,7 +97,7 @@ export function SearchSuggestions({input,query,candidate,setCandidate,changeQuer
         const count=search(scoped(index,range,next),rest).length
         options.push({key:(group?'group:':'tag:')+key,select:()=>convert(next,rest),
           content:<>{group ? <CollectionMark item={group} size={16}/> : <Tag size={16}/>}
-            <span className="truncate">{group?'集合':'标签'} · {name}</span><small>转为条件 · {count}</small></>})
+            <span className="truncate">{group?m.collection:m.tag} · {name}</span><small>{m.asFilter} · {count}</small></>})
       }
     }
     for (const row of rows.slice(0,5-options.length)) options.push({
@@ -158,13 +160,13 @@ export function SearchSuggestions({input,query,candidate,setCandidate,changeQuer
       }
     }}>
       <Search size={18}/>
-      {range && suggest && across && <button className="search-range" aria-label="在全库搜索"
-        disabled={disabled} title={'在全库搜索，解除范围和筛选 · '+rangeName} onClick={all}>
+      {range && suggest && across && <button className="search-range" aria-label={m.across}
+        disabled={disabled} title={m.fmt(m.resetScope,{name:rangeName})} onClick={all}>
         <span className="truncate">{rangeName}</span><X size={12}/>
       </button>}
-      <Autocomplete.Input ref={input} role="searchbox" aria-label={'在'+rangeName+'中搜索'}
-        placeholder={disabled ? '退出选择后可搜索' : range==='recycle-bin' ? '在回收站中搜索' :
-          range ? '搜索当前范围…' : narrow ? '搜索资源…' : '搜索名称、网址、备注、标签或来源…'}
+      <Autocomplete.Input ref={input} role="searchbox" aria-label={m.fmt(m.searchIn,{name:rangeName})}
+        placeholder={disabled ? m.searchDisabled : range==='recycle-bin' ? m.searchTrash :
+          range ? m.searchScope : narrow ? m.searchShort : m.searchLong}
         onFocus={()=>{if (keyboardFocus.current) setOpen(true)}}
         {...(candidate!==undefined && {'aria-activedescendant':composingOption ?? undefined})}
         onCompositionStart={e=>{
@@ -201,7 +203,7 @@ export function SearchSuggestions({input,query,candidate,setCandidate,changeQuer
           }
         }}/>
       {!(candidate ?? query) && <kbd>Ctrl K</kbd>}
-      {!!(candidate ?? query) && <button className="plain icon" aria-label="清除搜索"
+      {!!(candidate ?? query) && <button className="plain icon" aria-label={m.clearSearch}
         disabled={disabled} onClick={()=>{clearSearch();close()}}><X size={16}/></button>}
     </div>
     {shown && <Autocomplete.Portal>
@@ -210,22 +212,22 @@ export function SearchSuggestions({input,query,candidate,setCandidate,changeQuer
             Our searchbox and the filtered list must both stay reachable. */}
         <div ref={panel} className="search-suggestions" onMouseDown={e=>e.preventDefault()}>
           <div className="suggestion-hint">
-            <span className="truncate">{words.length?'匹配 '+rows.length+' 项':history.length?'最近搜索与当前资源':'当前范围 · '+rangeName}</span>
-            {!words.length && !!history.length ? <button onClick={()=>setHistory([])}>清除记录</button> :
-              <span>{total?'已用 '+total+' 个条件':'空格分隔关键词'}</span>}
+            <span className="truncate">{words.length?m.fmt(m.matched,{items:m.items(rows.length)}):history.length?m.recentSearch:m.scope+' · '+rangeName}</span>
+            {!words.length && !!history.length ? <button onClick={()=>setHistory([])}>{m.clearHistory}</button> :
+              <span>{total?m.fmt(m.usedFilters,{filters:m.filters(total)}):m.searchHelp}</span>}
           </div>
-          <Autocomplete.List aria-label="搜索建议">
+          <Autocomplete.List aria-label={m.suggestions}>
             {options.map(({key,content,select},i)=><Autocomplete.Item key={key} value={key} index={i}
               onClick={()=>{close();select()}}
               render={(props,state)=><div {...props} aria-selected={candidate!==undefined ?
                 props.id===composingOption : state.highlighted}/>}>{content}</Autocomplete.Item>)}
           </Autocomplete.List>
-          {!options.length && <p>当前范围没有匹配项</p>}
+          {!options.length && <p>{m.noSuggestions}</p>}
           <div className="suggestion-hint">
             {(range || total>0) && across && index ?
-              <button onClick={all}>在全库搜索 · {search(index,query).length} 项 <ArrowRight size={13}/></button> :
-              <span>↑ ↓ 选择，Enter 查看</span>}
-            <button onClick={list}>查看列表</button>
+              <button onClick={all}>{m.across} · {m.items(search(index,query).length)} <ArrowRight size={13}/></button> :
+              <span>{m.keyHelp}</span>}
+            <button onClick={list}>{m.list}</button>
           </div>
         </div>
       </Autocomplete.Positioner>

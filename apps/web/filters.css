@@ -97,8 +97,9 @@
 .library-facets .find-collection:focus-within { border-color:var(--filter-rim); box-shadow:0 0 0 2px var(--selection) }
 .library-facets input { color:var(--foreground); height:100% }
 .library-facets input::placeholder { color:var(--muted-foreground) }
-.facet-quick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:0 14px 7px }
+.facet-quick { display:flex; gap:6px; margin:0 14px 7px }
 .facet-hot {
+  flex:1 1 auto; min-width:0;
   height:31px; justify-content:center; gap:5px; border-radius:6px; border:1px solid var(--border);
   color:var(--secondary); padding:0 6px; font-size:12.5px; font-weight:460; white-space:nowrap;
 }

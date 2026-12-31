@@ -8,7 +8,7 @@ import { dev, startHost } from '../../tools/host.mjs'
 const extension = 'chrome-extension://'+'a'.repeat(32)
 const url = 'https://press.example/地图?展厅=北#速写'
 
-async function fixture(t) {
+async function fixture(t,{paired=true,extensionOrigin=extension}={}) {
   const id = uuid()
   let host, session, client
   t.after(()=>host?.stop())
@@ -16,7 +16,7 @@ async function fixture(t) {
     const ext = path.startsWith('ext/')
     const response = await fetch(host.origin+'/api/'+path,{
       method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json',
-        Origin:ext ? extension : host.origin,Authorization:'Bearer '+(ext ? client?.token : session)}
+        Origin:ext ? extensionOrigin : host.origin,Authorization:'Bearer '+(ext ? client?.token : session)}
     })
     assert.equal(response.status,status,path)
     const text = await response.text()
@@ -47,10 +47,27 @@ async function fixture(t) {
     await post('purge',{...plan,confirm:true,preview})
   }
   await open(true)
-  const libraryId = await pair()
+  const libraryId = paired ? await pair() : null
   return {post,open,pair,remove,purge,libraryId,dir:join(dev,'tests',id),
     list:()=>post('list',{organization:true})}
 }
+
+test('B6b · 查看客户端不创建库标识，官方扩展仍需有效配对码和独立令牌',async t=>{
+  const {post,pair,dir} = await fixture(t,{paired:false,extensionOrigin:'chrome-extension://aflllkdadnkpkbmbeoebafinpoaefach'})
+  const scope = join(dir,'extension.scope')
+  assert.equal((await post('extension/clients')).libraryId,null)
+  await post('ext/pair',{code:'0'.repeat(32)},401)
+  await post('ext/status',{},401)
+  await assert.rejects(readFile(scope),{code:'ENOENT'})
+  const id = await pair()
+  const {libraryId,clients} = await post('extension/clients')
+  assert.equal(libraryId,id)
+  assert.equal(JSON.parse(await readFile(scope,'utf8')),id)
+  assert.equal(clients.length,1)
+  await post('extension/revoke',{clientId:clients[0].clientId})
+  await post('ext/status',{},401)
+  assert.equal((await post('extension/clients')).libraryId,id)
+})
 
 test('05 · 只读核对兼容旧请求，未提交不写入，重开后保留原回执和正文',async t=>{
   const {post,open,list,libraryId} = await fixture(t)
@@ -132,6 +149,8 @@ test('05 · 无法核实库身份时停止提交，获取站标和确认沿用�
   const path = join(dir,'extension.scope')
   const prior = await readFile(path)
   await writeFile(path,'{')
+  await post('extension/clients',{},503)
+  assert.equal(await readFile(path,'utf8'),'{')
   await post('ext/capture',input,503)
   await post('ext/status',{},503)
   assert.deepEqual((await list()).items,[])

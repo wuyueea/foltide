@@ -1,3 +1,5 @@
+import type {Locale} from '../../packages/ui/i18n'
+import {messages} from './messages'
 import { fields, labels, type Item } from './editing'
 import { matchesFilters, type Query } from './Filters'
 import type { Relations } from './organization'
@@ -26,7 +28,9 @@ function excerpt(value:string,folded:string,word:string) {
   return (start ? '…' : '')+points.slice(start,end).join('').replace(/\s+/g,' ')+(end<points.length ? '…' : '')
 }
 
-export function prepare(items:Item[],relations:Relations,collections:Record<string,{name:string}>) {
+export function prepare(items:Item[],relations:Relations,collections:Record<string,{name:string}>,locale:Locale) {
+  const m=messages(locale)
+  const fieldNames=labels(locale)
   const {groups,inbox,pins,resourceTags} = relations
   const tagNames = new Map(relations.tags.map(tag=>[tag.id,tag.name]))
   return items.map(item=>{
@@ -36,14 +40,14 @@ export function prepare(items:Item[],relations:Relations,collections:Record<stri
     const columns = fields.map(field=>{
       const value = item[field] ?? ''
       const decoded = field==='url' || field==='sourceUrl' ? readable(value) : value
-      return {field:field as string,label:labels[field] as string,value,decoded,raw:value.toLowerCase(),text:decoded.toLowerCase()}
+      return {field:field as string,label:fieldNames[field],value,decoded,raw:value.toLowerCase(),text:decoded.toLowerCase()}
     })
     function addName(field:string,label:string,value:string) {
       const text = value.toLowerCase()
       columns.push({field,label,value,decoded:value,raw:text,text})
     }
-    for (const id of row.groups) addName('collection','集合',collections[id].name)
-    for (const id of row.tags) addName('tag','标签',tagNames.get(id)!)
+    for (const id of row.groups) addName('collection',m.collection,collections[id].name)
+    for (const id of row.tags) addName('tag',m.tag,tagNames.get(id)!)
     return {row,columns,position:pins.get(item.id)}
   })
 }
@@ -107,7 +111,7 @@ export function search(items:ReturnType<typeof prepare>,query:string) {
     const snippet = clue.field==='note' ? '' :
       raw ? excerpt(clue.value,clue.raw,word) : excerpt(clue.decoded,clue.text,word)
     const other = extra.find(h=>h.words.some(w=>needed(w) && !clue.words.includes(w)))
-    const reason = [clue.label,snippet,other?.label!==clue.label && other?.label].filter(Boolean).join(' · ')
+    const reason = [clue.label,snippet,other?.field!==clue.field && other?.label].filter(Boolean).join(' · ')
     return [{row:{...row,reason},tier,whole,coverage,priority}]
   })
   return matches.sort((a,b)=>a.tier-b.tier || b.whole-a.whole ||

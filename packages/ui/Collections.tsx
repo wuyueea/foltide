@@ -1,18 +1,15 @@
 import { createContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Pencil, Plus, Trash2 } from 'lucide-react'
-import { groups, groupNames, type CollectionId, type Group } from './model'
+import { groups, sampleGroupNames, type CollectionId, type Group } from './model'
 import { CollectionDialog, IconPicker, ManagementSearch, useDraft } from './CollectionDialog'
 import { createCollectionHint } from './collectionHint'
+import { isReservedCollectionName, useLocale, type Locale } from './i18n'
+import { collectionColors, itemCount, sampleColors, uiMessages } from './messages'
 import { icons, normalize, recommend, recommendLibraryIcon, type IconId } from './collectionIcons'
 import './collections.css'
 import './collection-dialog.css'
 
-const colors = {
-  neutral:'岩灰', red:'绯红', orange:'陶橙', amber:'琥珀', lime:'草木', pine:'松绿',
-  teal:'青碧', slate:'湖蓝', blue:'海蓝', purple:'堇紫', violet:'兰紫', rose:'玫粉',
-}
-const sampleColors = {neutral:'中性',pine:'松绿',blue:'蓝色',purple:'紫色',rose:'玫红',amber:'琥珀',slate:'青灰'}
-type Color = keyof typeof colors
+type Color = keyof ReturnType<typeof collectionColors>
 export type {CollectionId}
 export type Collection = { id:CollectionId, name:string, icon:IconId, color:Color }
 export type CollectionStore = {
@@ -24,10 +21,13 @@ export type CollectionStore = {
 const defaults:Record<Group,IconId> = {
   dev:'CodeXml', system:'Zap', design:'Pencil', ai:'Sparkle', study:'BookOpen', media:'MonitorPlay',
 }
-const initial = Object.fromEntries(groups.map(id => [id, {
-  id, name:groupNames[id], icon:defaults[id], color:'neutral',
-}])) as Record<CollectionId,Collection>
-export const Collections = createContext(initial)
+function sampleCollections(locale:Locale) {
+  const groupNames=sampleGroupNames(locale)
+  return Object.fromEntries(groups.map(id => [id, {
+    id, name:groupNames[id], icon:defaults[id], color:'neutral',
+  }])) as Record<CollectionId,Collection>
+}
+export const Collections = createContext(sampleCollections('zh-CN'))
 
 // Strip pasted zero-width spaces only. Joiners and variation selectors can
 // carry meaning inside names, including emoji sequences.
@@ -80,6 +80,9 @@ function Editor({ value, all, save, close, onDelete, library }: {
   library:boolean
   value:Collection, all:Collection[], save:(item:Collection,creating:boolean)=>Promise<void>, close:()=>void, onDelete?:(item:Collection)=>void
 }) {
+  const locale=useLocale()
+  const m=uiMessages(locale)
+  const colors=collectionColors(locale)
   const [creating] = useState(()=>!all.some(item => item.id === value.id))
   const name = useDraft(value.name)
   const field = useRef<HTMLInputElement>(null)
@@ -93,7 +96,7 @@ function Editor({ value, all, save, close, onDelete, library }: {
   const finished = useRef(false)
   const suggest=library ? recommendLibraryIcon : recommend
   const draft = { ...value, name:cleanName(name.committed), icon:manual ?? suggest(name.committed), color }
-  const title = creating ? '新建集合' : '编辑集合'
+  const title = creating ? m.newCollection : m.editCollection
   function cancel() {
     if (library && (name.input.value!==value.name || draft.icon!==value.icon || color!==value.color)) setGuard(true)
     else close()
@@ -101,9 +104,10 @@ function Editor({ value, all, save, close, onDelete, library }: {
   function validationError() {
     const key = normalize(draft.name)
     const duplicate = all.some(item => item.id !== draft.id && normalize(item.name) === key)
-    return !/[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}]/u.test(key) ? '请输入集合名称' :
-      Array.from(draft.name).length > 40 ? '名称最多 40 个字符' :
-      duplicate || ['全部资源','收集箱','已固定'].includes(key) ? '名称已使用，请换一个名称' : ''
+    const reserved = (creating || draft.name !== value.name) && isReservedCollectionName(draft.name)
+    return !/[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}]/u.test(key) ? m.nameRequired :
+      Array.from(draft.name).length > 40 ? m.nameTooLong :
+      duplicate || reserved ? m.nameTaken : ''
   }
   async function confirm() {
     if (finished.current || name.pending.current || picking) return
@@ -125,12 +129,12 @@ function Editor({ value, all, save, close, onDelete, library }: {
       finished.current = false
       setStatus(reason instanceof Error && 'readOnly' in reason ? 'read' :
         reason instanceof Error && 'retry' in reason && reason.retry===true ? 'retry' : 'editing')
-      setError(reason instanceof Error ? reason.message : '集合保存失败，请重试')
+      setError(reason instanceof Error ? reason.message : m.saveFailed)
       field.current?.focus()
     }
   }
   const nameInput=<input id="collection-name" data-initial ref={field} readOnly={locked}
-    placeholder={library?'例如，旅行灵感':'例如，论文资料'} autoComplete="off"
+    placeholder={library?m.nameExample:m.sampleNameExample} autoComplete="off"
     aria-invalid={!!error && !locked} aria-describedby={error ? 'name-error' : undefined}
     {...name.input} onInput={() => setError('')} onKeyDown={e => {
       if (e.key === 'Enter') {
@@ -143,22 +147,22 @@ function Editor({ value, all, save, close, onDelete, library }: {
       <div className="collection-fields">
         {!library && <div className="editor-preview">
           <CollectionMark item={draft} size={24}/>
-          <strong className="truncate">{draft.name || '未命名集合'}</strong>
-          <span className="subtle ml-auto">预览</span>
+          <strong className="truncate">{draft.name || m.untitled}</strong>
+          <span className="subtle ml-auto">{m.preview}</span>
         </div>}
-        <label htmlFor="collection-name">集合名称{library && <small aria-hidden="true">{Array.from(draft.name).length} / 40</small>}</label>
+        <label htmlFor="collection-name">{m.collectionName}{library && <small aria-hidden="true">{Array.from(draft.name).length} / 40</small>}</label>
         {library ? <div className="c1-name"><CollectionMark item={draft} size={21}/>{nameInput}</div> : nameInput}
         {error && <p id="name-error" role="alert">{error}</p>}
         {!library && <div className="icon-field">
-          <span>集合图标</span>
-          <button className="plain" aria-label="选择图标" disabled={locked} aria-haspopup="dialog" onClick={()=>setPicking(true)}>
-            <CollectionMark item={draft}/>{manual ? '更换图标' : '自动推荐'}<ChevronDown size={15}/>
+          <span>{m.collectionIcon}</span>
+          <button className="plain" aria-label={m.chooseIcon} disabled={locked} aria-haspopup="dialog" onClick={()=>setPicking(true)}>
+            <CollectionMark item={draft}/>{manual ? m.changeIcon : m.suggested}<ChevronDown size={15}/>
           </button>
         </div>}
         <fieldset disabled={locked}>
-          <legend>{library ? <>颜色 <small>{colors[color]}</small></> : '图标颜色'}</legend>
+          <legend>{library ? <>{m.color} <small>{colors[color]}</small></> : m.iconColor}</legend>
           <div className="collection-colors">
-            {(Object.entries(library?colors:sampleColors)).map(([key,label]) =>
+            {(Object.entries(library?colors:sampleColors(locale))).map(([key,label]) =>
               <label key={key} data-color={key} title={label}>
                 <input type="radio" name="collection-color" aria-label={label}
                   checked={color === key} onChange={()=>setColor(key as Color)}/>
@@ -170,41 +174,43 @@ function Editor({ value, all, save, close, onDelete, library }: {
           <IconPicker inline selected={draft.icon} close={close} choose={setManual} used={all.map(item=>item.icon)}
             auto={creating && manual ? ()=>setManual(null) : undefined}/>
         </fieldset>}
-        {library && <div role="group" aria-label="集合预览" className="c1-preview">
-          {['侧栏','资源行'].map((label,index)=><div key={label}>
-            <small>{label}</small>
+        {library && <div role="group" aria-label={m.collectionPreview} className="c1-preview">
+          {(['sidebar','resourceRow'] as const).map((key,index)=><div key={key}>
+            <small>{m[key]}</small>
             <div><CollectionMark item={draft} size={index?15:17}/>
-              <span className="truncate" title={draft.name}>{draft.name||'新集合'}</span>
+              <span className="truncate" title={draft.name}>{draft.name||m.newName}</span>
             </div>
           </div>)}
         </div>}
       </div>
       <div className="collection-footer">
-        {onDelete && !creating && <button className="plain icon" aria-label="移至回收站" title="移至回收站" disabled={locked}
+        {onDelete && !creating && <button className="plain icon" aria-label={m.trash} title={m.trash} disabled={locked}
           onClick={()=>onDelete(value)}><Trash2 size={16}/></button>}
-        <button className="plain" disabled={locked} onClick={cancel}>取消</button>
+        <button className="plain" disabled={locked} onClick={cancel}>{m.cancel}</button>
         <button className="action" disabled={status==='saving'} onClick={confirm}>
-          {status==='saving' ? '保存中' : status==='read' ? '重新读取' : status==='retry' ? '核对并重试' :
-            library ? creating ? '创建集合' : '保存修改' : creating ? '创建' : '保存'}
+          {status==='saving' ? m.saving : status==='read' ? m.reload : status==='retry' ? m.retry :
+            library ? creating ? m.createCollection : m.saveChanges : creating ? m.create : m.save}
         </button>
       </div>
     </CollectionDialog>
     {picking && <IconPicker selected={draft.icon} close={()=>setPicking(false)}
       choose={icon => { setManual(icon); setPicking(false) }}/>}
-    {guard && <CollectionDialog title="保存修改？" kind="collection-guard" close={()=>setGuard(false)}>
-      <div className="collection-fields">集合信息尚未保存。</div>
+    {guard && <CollectionDialog title={m.confirmSave} kind="collection-guard" close={()=>setGuard(false)}>
+      <div className="collection-fields">{m.unsaved}</div>
       <div className="collection-footer">
-        <button className="plain" onClick={close}>放弃修改</button>
-        <button className="action" disabled={!!validationError()} onClick={confirm}>保存并离开</button>
+        <button className="plain" onClick={close}>{m.discard}</button>
+        <button className="action" disabled={!!validationError()} onClick={confirm}>{m.saveAndLeave}</button>
       </div>
     </CollectionDialog>}
   </>
 }
 
 export function useCollections(store?:CollectionStore) {
+  const locale=useLocale()
+  const m=uiMessages(locale)
   const [hint] = useState(createCollectionHint)
   useLayoutEffect(()=>hint.close,[hint])
-  const [samples,setSamples] = useState(initial)
+  const [samples,setSamples] = useState(()=>sampleCollections(locale))
   const index = store?.index ?? samples
   const [managing,setManaging] = useState(false)
   const query=useDraft('')
@@ -329,22 +335,22 @@ export function useCollections(store?:CollectionStore) {
     }
   },[editing,managing,hint])
   const dialogs = <>
-    {managing && !(store && editing) && <CollectionDialog kind={store?'collection-manager object-manager':'collection-manager'} title="管理集合"
+    {managing && !(store && editing) && <CollectionDialog kind={store?'collection-manager object-manager':'collection-manager'} title={m.manageCollections}
       count={store ? all.length : undefined} dismissHint={hint.dismiss} close={()=>{query.commit('');setManaging(false)}}>
-      {store && <ManagementSearch kind="集合" query={query}/>}
+      {store && <ManagementSearch kind="collections" query={query}/>}
       <div className="collection-list" {...listKeys}>
         {matches.map(item => <div key={item.id} className="collection-row flex items-center gap-1">
           <button data-collection={item.id} data-return={saved.current===item.id || undefined} className="plain flex-1" {...hint.trigger}
-            aria-label={'编辑集合 ' + item.name} onClick={()=>setEditing(item)}>
+            aria-label={m.editCollection+' '+item.name} onClick={()=>setEditing(item)}>
             <CollectionMark item={item}/><span className="truncate">{item.name}</span>
-            {store && <small>{store.counts?.get(item.id) ?? 0} 项</small>}
+            {store && <small>{itemCount(locale,store.counts?.get(item.id) ?? 0)}</small>}
             <Pencil size={15} className={store?'row-edit':'ml-auto'}/>
           </button>
 
         </div>)}
-        {store && !matches.length && <p className="manager-empty">{term?'没有匹配的集合':'还没有集合'}</p>}
+        {store && !matches.length && <p className="manager-empty">{term?m.noMatches:m.noCollections}</p>}
       </div>
-      {!store && <div className="collection-footer"><button data-initial className="plain" onClick={create}><Plus size={16}/>新建集合</button></div>}
+      {!store && <div className="collection-footer"><button data-initial className="plain" onClick={create}><Plus size={16}/>{m.newCollection}</button></div>}
     </CollectionDialog>}
     {editing && <Editor library={!!store} value={editing} all={all} save={save} close={()=>{
       if (store && managing) saved.current=editing.id
@@ -353,5 +359,5 @@ export function useCollections(store?:CollectionStore) {
       {...(store?.delete ? {onDelete:(item:Collection)=>{setEditing(null);setManaging(false);query.commit('');store.delete?.(item)}} : {})}/>}
   </>
   return {index, all, dialogs, listKeys, collectionKey, focusManager, hint:hint.trigger, refreshHint:hint.resize,
-    create, createFrom, createTarget, edit:setEditing, manage:()=>setManaging(true), reset:()=>setSamples(initial)}
+    create, createFrom, createTarget, edit:setEditing, manage:()=>setManaging(true), reset:()=>setSamples(sampleCollections(locale))}
 }

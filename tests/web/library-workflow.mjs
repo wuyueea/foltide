@@ -101,7 +101,7 @@ async function seed(host) {
   await apply('inbox',ids.filter((_,i)=>i%8===0))
   const snapshot = await post('list',{organization:true})
   assert.equal(snapshot.items.length,512)
-  return snapshot
+  return {snapshot,token}
 }
 
 async function organizeSequence(page,snapshot,shot=async()=>{}) {
@@ -169,11 +169,10 @@ async function organizeSequence(page,snapshot,shot=async()=>{}) {
 
 test('512 项 · 搜索、标签筛选、滚动、连选、整理和 Ctrl+Z 与真实归属一致',async t=>{
   const id=crypto.randomUUID()
-  const setup=await startHost(id,true)
-  const snapshot=await seed(setup).finally(()=>setup.stop())
-  const host=await startHost(id)
+  const host=await startHost(id,true)
   t.after(()=>host.stop())
-  const {page,close}=await openLibrary(host,true)
+  const {snapshot,token}=await seed(host)
+  const {page,close}=await openLibrary(host,true,undefined,{token})
   t.after(close)
   page.setDefaultTimeout(15000)
   await page.locator('main .resource').first().waitFor()

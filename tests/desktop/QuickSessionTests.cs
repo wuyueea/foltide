@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 
+CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo("zh-CN");
 if (args is ["入口",var scenario,..])
 {
     ProbeProcess.Scenario=scenario;
@@ -37,6 +39,20 @@ static void Require(bool condition,string reason)
 
 switch (args.Single())
 {
+    case "语言解析与切换":
+        foreach (var (ui,expected) in new[] {("zh-TW","zh-CN"),("zh-Hans","zh-CN"),("en-US","en"),("fr-FR","en")})
+        {
+            CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo(ui);
+            Require(DesktopLocale.Resolve(null)==expected && DesktopLocale.Resolve("system")==expected,"系统语言回退错误");
+            Require(DesktopLocale.Resolve("en")=="en" && DesktopLocale.Resolve("zh-CN")=="zh-CN","显式语言应优先");
+        }
+        DesktopLocale.Apply("en");
+        session.SetDraft(new QuickDraft("invalid",LibraryId:"lib"));
+        var invalidResult=await session.Submit();
+        Require(invalidResult.Message=="Check the URL. Your draft was kept.","英文网址校验");
+        DesktopLocale.Apply("zh-CN");
+        Require(invalidResult.Message=="请检查网址，已保留草稿。","切换后已有结果应同步更新");
+        break;
     case "强杀后仍未退出":
         foreach (var error in new Exception?[]{null,new InvalidOperationException(),new System.ComponentModel.Win32Exception(),new AggregateException()})
         {

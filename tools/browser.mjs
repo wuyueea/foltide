@@ -1,27 +1,57 @@
 import { chromium } from 'playwright'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dev } from './host.mjs'
 
-export async function openLibrary(host, headless = false, prepare) {
+let sharedBrowser
+
+function getSharedBrowser() {
+  if (!sharedBrowser) {
+    // Share the pending launch too, so concurrent contexts start just one Chrome.
+    const pending = chromium.launch({channel:'chrome',headless:true,chromiumSandbox:true})
+    sharedBrowser = pending
+    const reset = () => { if (sharedBrowser === pending) sharedBrowser = undefined }
+    pending.then(browser => browser.once('disconnected',reset),reset)
+  }
+  return sharedBrowser
+}
+
+export async function closeSharedBrowser() {
+  const browser = await sharedBrowser
+  await browser?.close()
+}
+
+async function createProfile() {
   const profiles = join(dev,'profiles')
   await mkdir(profiles,{recursive:true})
   if ((await lstat(profiles)).isSymbolicLink()) throw Error('请使用独立的浏览器配置目录')
-  const profile = await mkdtemp(join(profiles,'library-'))
+  return mkdtemp(join(profiles,'library-'))
+}
+
+export async function openLibrary(host, headless = false, prepare, options = {}) {
+  const pooled = headless === true && !options.persistent && process.env.FOLTIDE_BROWSER_POOL === '1'
+  const profile = pooled ? 'isolated-context:'+randomUUID() : await createProfile()
+  const contextOptions = {
+    serviceWorkers:'block',
+    ...(options.locale || headless ? {locale:options.locale ?? 'zh-CN'} : {}),
+    ...(headless ? {viewport:{width:1280,height:631},deviceScaleFactor:1.5} : {viewport:null}),
+  }
   let context
   let page
   let closed = false
   async function close() {
     if (closed) return
     await context?.close()
-    await rm(profile,{recursive:true,force:true,maxRetries:5})
+    if (!pooled) await rm(profile,{recursive:true,force:true,maxRetries:5})
     closed = true
   }
   try {
-    context = await chromium.launchPersistentContext(profile,{
-      channel:'chrome',headless,chromiumSandbox:true,serviceWorkers:'block',
-      ...(headless ? {viewport:{width:1280,height:631},deviceScaleFactor:1.5} : {viewport:null}),
-    })
+    context = pooled
+      ? await (await getSharedBrowser()).newContext(contextOptions)
+      : await chromium.launchPersistentContext(profile,{
+          channel:'chrome',headless,chromiumSandbox:true,...contextOptions,
+        })
     page = context.pages()[0] ?? await context.newPage()
     await prepare?.(page)
     if (page.isClosed()) {
@@ -57,18 +87,22 @@ export async function openLibrary(host, headless = false, prepare) {
       if (event.frameId === frameTree.frame.id) controlled = false
     })
     if (!controlled) throw Error('资源库已退出')
-    const token = await page.evaluate(async ({origin,ticket,scope}) => {
+    // A fixture may already have redeemed this live host's single-use ticket.
+    const token = await page.evaluate(async ({origin,ticket,scope,token}) => {
       if (location.href !== origin+'/' || window !== top) throw Error('资源库来源不符')
-      const response = await fetch('/api/session',{
-        method:'POST',redirect:'error',credentials:'omit',body:'{}',
-        headers:{'Content-Type':'application/json',Authorization:'Bearer '+ticket},
-      })
-      if (!response.ok) throw Error('启动授权已失效')
-      const {token} = await response.json()
+      if (token === undefined) {
+        const response = await fetch('/api/session',{
+          method:'POST',redirect:'error',credentials:'omit',body:'{}',
+          headers:{'Content-Type':'application/json',Authorization:'Bearer '+ticket},
+        })
+        if (!response.ok) throw Error('启动授权已失效')
+        token = (await response.json()).token
+      }
+      if (typeof token !== 'string' || !token) throw Error('启动授权已失效')
       window.dispatchEvent(new CustomEvent('foltide-scope',{detail:scope}))
       window.dispatchEvent(new CustomEvent('foltide-session',{detail:token}))
       return token
-    },{origin:host.origin,ticket:host.ticket,scope})
+    },{origin:host.origin,ticket:options.token === undefined ? host.ticket : undefined,scope,token:options.token})
     page.on('load',async () => {
       const reply = documentResponse
       if (!controlled || !reply || page.url() !== url) return

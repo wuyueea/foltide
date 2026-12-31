@@ -10,7 +10,7 @@ import { env } from '../../tools/host.mjs'
 test('快捷窗业务与桌面请求', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'foltide-quick-session-'))
   t.after(() => rm(cwd, { recursive:true, force:true, maxRetries:5 }))
-  for (const path of ['apps/desktop-app/QuickSession.cs',
+  for (const path of ['apps/desktop-app/QuickSession.cs','apps/desktop-app/DesktopLocale.cs',
     'apps/host/ResourceAddress.cs', 'tests/desktop/QuickSessionTests.cs']) {
     await copyFile(new URL('../../'+path, import.meta.url), join(cwd, path.split('/').at(-1)))
   }
@@ -33,7 +33,7 @@ test('快捷窗业务与桌面请求', async t => {
   const run = (...args) => execFileSync(join(env.DOTNET_ROOT,'dotnet.exe'), args,
     { cwd, env, stdio:'inherit', windowsHide:true, timeout:60000 })
   run('build','--configfile','NuGet.Config','-p:NuGetAudit=false','--nologo')
-  for (const name of ['重启超时','退出超时','强杀后仍未退出','重启失败不重开','输入流已关闭与重复释放',
+  for (const name of ['语言解析与切换','重启超时','退出超时','强杀后仍未退出','重启失败不重开','输入流已关闭与重复释放',
     '入箱失败与取消','清空后只读核对','旧回执与迟到','同址正文','原对象与换库','状态与站标']) {
     await t.test(name, () => run('bin/Debug/net10.0/Session.dll', name))
   }

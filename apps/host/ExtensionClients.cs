@@ -89,6 +89,11 @@ sealed partial class Library
             WriteClientFile(ScopePath,id);
             return id;
         }
+        return ReadExtensionScope();
+    }
+
+    string ReadExtensionScope()
+    {
         using var file = File.OpenRead(ScopePath);
         if (file.Length>128) throw new InvalidDataException();
         try
@@ -109,9 +114,10 @@ sealed partial class Library
     public IResult Clients(string origin)
     {
         lock (gate)
-            return Results.Ok(new {origin,clients=ReadClients().Select(c=>new {
+            // Keep an explicit null for an unpaired library without creating its scope.
+            return Results.Json(new {origin,libraryId=HasExtensionScope() ? ReadExtensionScope() : null,clients=ReadClients().Select(c=>new {
                 c.ClientId,c.ExtensionId,c.CreatedAt,c.LastUsedAt
-            })});
+            })},ExtensionJson);
     }
 
     public IResult PairingCode(string origin)

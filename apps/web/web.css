@@ -161,7 +161,7 @@ dd { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0
 .batch > .batch-primary { padding-inline: 11px; }
 .batch > .batch-primary, .batch > .batch-primary:disabled { background: var(--primary); color: var(--primary-foreground); }
 .batch > .batch-primary:hover:enabled { background: var(--primary-hover); color: var(--primary-foreground); }
-.batch .batch-action[aria-label="批量更多操作"] { width: 28px; padding: 0; flex: none; }
+.batch .batch-action[data-batch-more] { width: 28px; padding: 0; flex: none; }
 @media (width <= 680px) {
   .tools.batch { gap: 4px; }
   .batch > .batch-action { padding-inline: 0; }

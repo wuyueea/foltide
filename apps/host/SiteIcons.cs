@@ -139,7 +139,7 @@ sealed class SiteIcons(string root,SiteIconDownload download,TimeProvider clock)
                     {
                         var bytes = new byte[stream.Length];
                         stream.ReadExactly(bytes);
-                        return Data(SiteIconPng.Sanitize(bytes));
+                        return Data(SiteIconPng.Sanitize(bytes,cached:true));
                     }
                 }
             }

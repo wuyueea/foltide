@@ -1,10 +1,14 @@
 using System.IO.Compression;
 using static System.Buffers.Binary.BinaryPrimitives;
 
-internal readonly record struct DecodedSiteIcon(byte[] Bytes,int Width,int Height)
+internal readonly record struct DecodedSiteIcon(byte[] Bytes,int Width,int Height,bool IsPng)
 {
     public int ShortSide => Math.Min(Width,Height);
     public int Area => Width*Height;
+    public bool IsHighResolutionPng => IsPng && ShortSide>=128;
+    int Tier => ShortSide>=128 ? 2 : ShortSide>=64 ? 1 : 0;
+    public bool BetterThan(DecodedSiteIcon other) =>
+        (Tier,IsPng,Area,ShortSide).CompareTo((other.Tier,other.IsPng,other.Area,other.ShortSide))>0;
 }
 
 // Accept only bounded raster data. Rebuild a new PNG from scanlines, never send
@@ -13,13 +17,14 @@ static class SiteIconPng
 {
     static ReadOnlySpan<byte> Magic => [137,80,78,71,13,10,26,10];
     const int MaxSide = 256;
+    internal const int MaxPngSide = 512;
 
-    public static byte[] Sanitize(ReadOnlySpan<byte> file) => SanitizeWithDimensions(file).Bytes;
+    public static byte[] Sanitize(ReadOnlySpan<byte> file,bool cached=false) => SanitizeWithDimensions(file,cached).Bytes;
 
-    internal static DecodedSiteIcon SanitizeWithDimensions(ReadOnlySpan<byte> file)
+    internal static DecodedSiteIcon SanitizeWithDimensions(ReadOnlySpan<byte> file,bool cached=false)
     {
         if (file.Length>128*1024) throw new InvalidDataException();
-        if (file.StartsWith(Magic)) return DecodePng(ParsePng(file));
+        if (file.StartsWith(Magic)) return DecodePng(ParsePng(file,cached ? MaxSide : MaxPngSide),cached);
         if (file.Length<6 || ReadUInt32LittleEndian(file)!=0x10000) throw new InvalidDataException();
         int frames = ReadUInt16LittleEndian(file[4..]);
         int directoryEnd = 6+16*frames;
@@ -47,7 +52,7 @@ static class SiteIconPng
             int area, quality;
             if (frame.StartsWith(Magic))
             {
-                try { png = ParsePng(frame); }
+                try { png = ParsePng(frame,MaxSide); }
                 catch (InvalidDataException) { continue; }
                 area = png.Width*png.Height;
                 quality = int.MaxValue; // PNG wins over any DIB of equal area.
@@ -68,7 +73,7 @@ static class SiteIconPng
         }
         // Decode just one frame. A pixel error fails the whole request.
         if (bestFrame.IsEmpty) throw new InvalidDataException();
-        return bestPng!=null ? DecodePng(bestPng) : DecodeDib(bestFrame,bestDib);
+        return bestPng!=null ? DecodePng(bestPng,cached) : DecodeDib(bestFrame,bestDib,cached);
     }
 
     readonly record struct Dib(int Width,int Height,int Bits,int Colors,int XorStride,int AndStride);
@@ -97,7 +102,7 @@ static class SiteIconPng
     static int Sample(ReadOnlySpan<byte> row,int x,int bits)
         => (row[x*bits/8]>>(8-bits-x*bits%8)) & ((1<<bits)-1);
 
-    static DecodedSiteIcon DecodeDib(ReadOnlySpan<byte> frame,Dib dib)
+    static DecodedSiteIcon DecodeDib(ReadOnlySpan<byte> frame,Dib dib,bool cached)
     {
         var (width,height,bits,colors,xorStride,andStride) = dib;
         var pixels = frame.Slice(40+colors*4,height*xorStride);
@@ -138,12 +143,12 @@ static class SiteIconPng
                     raw[y*stride+4+x*4] = Sample(row,x,1)==1 ? (byte)0 : (byte)255;
             }
         }
-        return Encode(width,height,raw);
+        return Encode(width,height,raw,isPng:false,cached);
     }
 
     sealed record Png(int Width,int Height,int Depth,int Color,int Channels,byte[] Palette,byte[] Alpha,byte[] Data);
 
-    static Png ParsePng(ReadOnlySpan<byte> file)
+    static Png ParsePng(ReadOnlySpan<byte> file,int limit)
     {
         var chunks = file[8..];
         var header = Chunk(ref chunks,out var type);
@@ -151,7 +156,7 @@ static class SiteIconPng
             throw new InvalidDataException();
         int width = ReadInt32BigEndian(header), height = ReadInt32BigEndian(header[4..]);
         int depth = header[8], color = header[9];
-        if (width is <1 or >MaxSide || height is <1 or >MaxSide ||
+        if (width<1 || width>limit || height<1 || height>limit ||
             (depth!=8 && !(depth is 1 or 2 or 4 && color is 0 or 3))) throw new InvalidDataException();
         int channels = color switch { 0 or 3=>1, 2=>3, 4=>2, 6=>4, _=>throw new InvalidDataException() };
         byte[]? palette = null, alpha = null;
@@ -221,7 +226,7 @@ static class SiteIconPng
             => base.Read(buffer[..Limit(buffer.Length)]);
     }
 
-    static DecodedSiteIcon DecodePng(Png png)
+    static DecodedSiteIcon DecodePng(Png png,bool cached)
     {
         var (width,height,depth,color,channels,palette,alpha,data) = png;
         int rowSize = (width*depth*channels+7)/8, bpp = Math.Max(1,(depth*channels+7)/8);
@@ -270,7 +275,7 @@ static class SiteIconPng
             (row,above) = (above,row);
         }
         if (inflater.ReadByte()!=-1 || source.Position!=source.Length) throw new InvalidDataException();
-        return Encode(width,height,raw);
+        return Encode(width,height,raw,isPng:true,cached);
     }
 
     static void Unfilter(Span<byte> row,ReadOnlySpan<byte> above,int bpp,int filter)
@@ -316,8 +321,83 @@ static class SiteIconPng
         return ~value;
     }
 
-    static DecodedSiteIcon Encode(int width,int height,byte[] raw)
+    // Rows already include a zero filter byte. Trim before resampling so even
+    // a single faint edge pixel counts, and never infer a margin from RGB.
+    static (int,int,byte[]) Trim(int width,int height,byte[] raw)
     {
+        int left = width, top = height, right = -1, bottom = -1;
+        int stride = width*4+1;
+        for (int y=0;y<height;y++)
+        for (int x=0;x<width;x++)
+        {
+            if (raw[y*stride+x*4+4]==0) continue;
+            if (x==0 || y==0 || x==width-1 || y==height-1) return (width,height,raw);
+            left = Math.Min(left,x);
+            right = Math.Max(right,x);
+            top = Math.Min(top,y);
+            bottom = y;
+        }
+        int w = right-left+1, h = bottom-top+1;
+        if (right<0 || 4*Math.Max(w,h)>=3*Math.Max(width,height)) return (width,height,raw);
+
+        static int Margin(int side,int near,int far) =>
+            Math.Min(Math.Min(near,far),Math.Max(1,(side*6+50)/100));
+        int dx = Margin(w,left,width-1-right), dy = Margin(h,top,height-1-bottom);
+        w += 2*dx;
+        h += 2*dy;
+        var cropped = new byte[(w*4+1)*h];
+        for (int y=0;y<h;y++)
+            raw.AsSpan((top-dy+y)*stride+1+(left-dx)*4,w*4).CopyTo(cropped.AsSpan(y*(w*4+1)+1));
+        return (w,h,cropped);
+    }
+
+    static (int,int,byte[]) Downsample(int width,int height,byte[] raw)
+    {
+        int longest = Math.Max(width,height);
+        int Scale(int side) => Math.Max(1,(side*128+longest/2)/longest);
+        int w = Scale(width), h = Scale(height);
+        var output = new byte[(w*4+1)*h];
+        // In units of 1/w by 1/h source pixels each destination box has
+        // exactly width*height units of area, including fractional overlaps.
+        static byte Average(long sum,long weight) => (byte)((sum+weight/2)/weight);
+        for (int y=0;y<h;y++)
+        for (int x=0;x<w;x++)
+        {
+            int left = x*width, top = y*height, right = left+width, bottom = top+height;
+            long r = 0, g = 0, b = 0, alpha = 0;
+            for (int sy=top/h;sy*h<bottom;sy++)
+            {
+                int dy = Math.Min(bottom,(sy+1)*h)-Math.Max(top,sy*h);
+                for (int sx=left/w;sx*w<right;sx++)
+                {
+                    int dx = Math.Min(right,(sx+1)*w)-Math.Max(left,sx*w);
+                    int i = sy*(width*4+1)+1+sx*4;
+                    long weight = dx*dy*raw[i+3];
+                    alpha += weight;
+                    r += weight*raw[i];
+                    g += weight*raw[i+1];
+                    b += weight*raw[i+2];
+                }
+            }
+            if (alpha==0) continue;
+            int dest = y*(w*4+1)+1+x*4;
+            output[dest] = Average(r,alpha);
+            output[dest+1] = Average(g,alpha);
+            output[dest+2] = Average(b,alpha);
+            output[dest+3] = Average(alpha,width*height);
+        }
+        return (w,h,output);
+    }
+
+    static DecodedSiteIcon Encode(int width,int height,byte[] raw,bool isPng,bool cached)
+    {
+        if (!cached)
+        {
+            bool oversized = Math.Max(width,height)>MaxSide;
+            (width,height,raw) = Trim(width,height,raw);
+            if (oversized && Math.Max(width,height)>128)
+                (width,height,raw) = Downsample(width,height,raw);
+        }
         using var png = new MemoryStream();
         png.Write(Magic);
         void Write(ReadOnlySpan<byte> type,ReadOnlySpan<byte> data)
@@ -342,6 +422,6 @@ static class SiteIconPng
         Write("IDAT"u8,compressed.ToArray());
         Write("IEND"u8,[]);
         if (png.Length>128*1024) throw new InvalidDataException();
-        return new(png.ToArray(),width,height);
+        return new(png.ToArray(),width,height,isPng);
     }
 }

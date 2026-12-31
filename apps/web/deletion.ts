@@ -1,3 +1,5 @@
+import { formatMessage, plural, useLocale, type Locale } from '../../packages/ui/i18n'
+import { trashCount, trashMessages } from './trashMessages'
 import { useEffect, useRef, useState } from 'react'
 import type { Item } from './editing'
 import type { Confirmation, ReadResult } from './organization'
@@ -73,7 +75,26 @@ export type RestoreCommand = RestoreIntent & {op:string,preview:string,skipConfl
 type Targets = Pick<RestoreIntent,'objectType'|'targetIds'|'targetVersions'>
 export type DeleteCommand = RestoreCommand | (Targets & {op:string} & (
   {kind:'delete',preview:string} | {kind:'undo-delete',originalId:string}))
-export type PendingDeletion = {command:DeleteCommand,summary:string}
+// Old sessions cached the rendered description. New requests keep only
+// object data so changing languages never requires parsing a user name.
+export type DeletionSummary = string | {name?:string,kept?:number}
+export type PendingDeletion = {command:DeleteCommand,summary:DeletionSummary}
+
+export function deletionText(command:DeleteCommand,summary:DeletionSummary,locale:Locale) {
+  const t=trashMessages(locale)
+  const {objectType,targetIds}=command
+  const count=targetIds.length
+  const name = typeof summary==='string' ? summary : summary.name
+  const kept = typeof summary==='string' ? undefined : summary.kept
+  const target = name ?? (command.kind==='restore' ?
+    formatMessage(t.restoreSummary,{count:trashCount(locale,count)}) : trashCount(locale,count,objectType))
+  const description = kept===undefined ? undefined :
+    formatMessage(plural(locale,kept,t.keptResource,t.keptResources),{count:kept})
+  const message = objectType==='resource' || count!==1 ?
+    formatMessage(t.trashed,{target:trashCount(locale,count,objectType)}) :
+    formatMessage(objectType==='tag' ? t.trashedTag : t.trashedCollection,{name:target})
+  return {target,description,message}
+}
 export type RestoreReceipt = {objectType:RestoreType,objects:RestoreObject[],changes:RestoreChange[]}
 export type DeleteReceipt = Omit<RestoreReceipt,'objects'> & {op:string,objects:(Omit<RestoreObject,'state'> & {state:'deleted'})[]}
 export type RestoreRelation = {
@@ -130,10 +151,19 @@ function validCommand(value:unknown):value is DeleteCommand {
   return kind==='delete' ? preview && cmd.originalId===undefined : kind==='undo-delete' && single && cmd.preview===undefined
 }
 
+function validSummary(value:DeletionSummary,command:DeleteCommand) {
+  if (typeof value==='string') return !!value.trim()
+  return value && typeof value==='object' && !Array.isArray(value) &&
+    Object.keys(value).every(key=>key==='name' || key==='kept') &&
+    (value.name===undefined || typeof value.name==='string') &&
+    (command.kind==='restore' || command.objectType==='resource' ? value.kept===undefined :
+      Number.isSafeInteger(value.kept) && value.kept!>=0)
+}
+
 function readPending(value:unknown):PendingDeletion {
   const entry = value as PendingDeletion
   if (!entry || Object.keys(entry).length!==2 || !validCommand(entry.command) ||
-      typeof entry.summary!=='string' || !entry.summary.trim()) throw Error('invalid pending deletion')
+      !validSummary(entry.summary,entry.command)) throw Error('invalid pending deletion')
   return entry
 }
 
@@ -183,14 +213,20 @@ type Outcome = 'saved'|'stale'|'not-saved'|'expired'|'conflict'|Recovery['phase'
 type Request = (path:string,body:object)=>Promise<Response>
 
 export function useDeletion(request:Request,readBack:(confirmation?:Confirmation)=>Promise<ReadResult>,scope:string,
-  applied:(command:DeleteCommand,summary:string,fromRefresh:boolean)=>void) {
+  applied:(command:DeleteCommand,summary:DeletionSummary,fromRefresh:boolean)=>void) {
+  const locale=useLocale()
+  const t=trashMessages(locale)
   const key = 'foltide.deletion.'+scope
   const pending = useRef<Recovery>(undefined)
   const running = useRef(false)
   const [recovery,setRecovery] = useState<Recovery>()
   const [showRecovery,setShowRecovery] = useState(false)
   const [warning,setWarning] = useState(false)
-  const [status,setStatus] = useState('')
+  const [feedback,setStatus] = useState<{
+    key:'undoExpired'|'undoConflict'|'notSaved'|'expiredPreview'|'committed'|'verified'|'discarded',
+    kind?:DeleteCommand['kind'],
+  }>()
+  const status = feedback ? formatMessage(t[feedback.key],{label:feedback.kind ? deletionLabel(feedback.kind,locale) : ''}) : ''
 
   function update(value?:Recovery,visible=!!value) {
     pending.current = value
@@ -228,7 +264,6 @@ export function useDeletion(request:Request,readBack:(confirmation?:Confirmation
     running.current = true
     const {command,summary,fromRefresh} = entry
     update({...entry,phase:'checking'},fromRefresh || mode!=='write')
-    const label = deletionLabel(command.kind)
     let confirmation = entry.confirmation
     const wait = (phase:'unknown'|'miss'|'readback') => {
       update({...entry,confirmation,phase})
@@ -257,8 +292,9 @@ export function useDeletion(request:Request,readBack:(confirmation?:Confirmation
           }
           if (rejected) {
             finish()
-            setStatus(command.kind==='undo-delete' ? (rejected==='expired' ? '撤销已过期，请从回收站恢复' : '撤销冲突，请从回收站查看') :
-              rejected==='not-saved' ? label+'尚未保存，请重新预览' : label+'预览已过期，请重新预览并核对')
+            setStatus({kind:command.kind,key:command.kind==='undo-delete' ?
+              (rejected==='expired' ? 'undoExpired' : 'undoConflict') :
+              rejected==='not-saved' ? 'notSaved' : 'expiredPreview'})
             await readBack()
             return rejected
           }
@@ -270,7 +306,7 @@ export function useDeletion(request:Request,readBack:(confirmation?:Confirmation
       }
       if (!Array.isArray(await readBack(confirmation))) return wait('readback')
       finish()
-      if (fromRefresh) setStatus((mode==='retry' ? '' : '已核对：')+label+'已提交')
+      if (fromRefresh) setStatus({kind:command.kind,key:mode==='retry' ? 'committed' : 'verified'})
       applied(command,summary,fromRefresh)
       return 'saved'
     } catch {
@@ -292,20 +328,23 @@ export function useDeletion(request:Request,readBack:(confirmation?:Confirmation
     const entry = pending.current
     return entry ? run(entry,mode) : Promise.resolve('unknown' as const)
   }
-  return {recovery,showRecovery,warning,status,locked:!!recovery,busy:recovery?.phase==='checking',resume,
+  const text = recovery && deletionText(recovery.command,recovery.summary,locale)
+  const summary = text && [text.target,text.description].filter(Boolean).join(' · ')
+  return {recovery:recovery && {...recovery,summary},showRecovery,warning,status,locked:!!recovery,busy:recovery?.phase==='checking',resume,
     submit(entry:PendingDeletion) {
       if (pending.current || running.current) return Promise.resolve('checking' as const)
-      setStatus('')
+      setStatus(undefined)
       cache(entry)
       return run({...entry,phase:'checking',fromRefresh:false},'write')
     },
     abandon() {
       if (running.current || pending.current?.phase!=='miss' || !pending.current.fromRefresh) return
       finish()
-      setStatus('已放弃未执行的操作')
+      setStatus({key:'discarded'})
     }}
 }
 
-export function deletionLabel(kind:DeleteCommand['kind']) {
-  return kind==='delete' ? '删除' : kind==='undo-delete' ? '撤销' : '恢复'
+export function deletionLabel(kind:DeleteCommand['kind'],locale:Locale='zh-CN') {
+  const t=trashMessages(locale)
+  return kind==='delete' ? t.delete : kind==='undo-delete' ? t.undo : t.restore
 }

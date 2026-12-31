@@ -80,7 +80,7 @@
 .quick-collections a { height: 31px; padding-inline: 36px 8px; gap: 9px; font-size: 13px; font-weight: 425; --site: 17px; }
 .quick-collections a:hover, .home-matches a[aria-selected=true] { background: var(--selection); }
 .home-page .site.fallback { font-size: calc(var(--site) * .5); border-radius: 28%; line-height: 1; }
-.home-page .site-picture { border-radius: 25%; overflow: hidden; }
+.home-page .site-picture { border-radius: 25%; }
 .home-scroll {
   overflow: auto; min-height: 0; flex: 1; scrollbar-width: thin; scrollbar-gutter: stable both-edges;
   overscroll-behavior: contain; scroll-padding-block: 90px 12px;
@@ -146,9 +146,9 @@
 .home-grid { display: grid; grid-template-columns: repeat(var(--columns),minmax(0,1fr)); gap: var(--row-gap) 12px; }
 .home-grid a { --site: var(--tile); flex-direction: column; gap: var(--tile-gap); padding: 10px 5px 8px; }
 .home-grid .site-picture { --icon-padding: 6px; }
-.home-grid .site-picture[data-low-res=true] { position: relative; isolation: isolate; background: var(--surface); }
+.home-grid .site-picture[data-low-res=true][data-full-bleed=false] { isolation: isolate; background: var(--surface); }
 /* Keep the full tile available for a 48px source at 1.25x. */
-.home-grid .site-picture[data-low-res=true]::before {
+.home-grid .site-picture[data-low-res=true][data-full-bleed=false]::before {
   content: ''; position: absolute; inset: 0; z-index: -1; border: var(--soft-line); border-radius: inherit;
 }
 .home-grid strong {
@@ -293,11 +293,11 @@
 .settings-content p:not(:empty) { margin-block: 8px; }
 .settings-content small, .setting-row code { display: block; margin-top: 3px; }
 .settings-content code, .settings-content pre { font-family: Consolas,monospace; user-select: text; }
-.settings-content :is(.extension-settings,.about-foltide) details { padding-block: 9px; font-size: 13px; }
-.settings-content :is(.extension-settings,.about-foltide) summary {
+.settings-content :is(.extension-settings,.mcp-settings,.about-foltide) details { padding-block: 9px; font-size: 13px; }
+.settings-content :is(.extension-settings,.mcp-settings,.about-foltide) summary {
   display: flex; align-items: center; gap: 9px; cursor: pointer; list-style: none; font-weight: 490;
 }
-.settings-content :is(.extension-settings,.about-foltide) summary::before {
+.settings-content :is(.extension-settings,.mcp-settings,.about-foltide) summary::before {
   content: ''; flex: none; width: 6px; height: 6px; border: solid var(--secondary); border-width: 1.5px 1.5px 0 0;
   transform: rotate(45deg); margin-inline: 4px;
 }
@@ -395,14 +395,14 @@
 .desktop-toggle input:not(:checked):hover { background: var(--muted-foreground); }
 .desktop-toggle input:checked { background: var(--primary); }
 .desktop-toggle input:checked::before { transform: translateX(15px); }
-.settings-content :is(.extension-settings,.data-row,.port-setting) .plain:not(.outlined,.icon,.danger-text,.settings-dialog *) {
+.settings-content :is(.extension-settings,.mcp-settings,.data-row,.port-setting) .plain:not(.outlined,.icon,.danger-text,.settings-dialog *) {
   padding-inline: 6px; color: var(--ring); font-size: 13px;
 }
-.settings-content :is(.extension-settings,.data-row,.port-setting) .plain:not(.outlined,.icon,.danger-text,.settings-dialog *):enabled:hover {
+.settings-content :is(.extension-settings,.mcp-settings,.data-row,.port-setting) .plain:not(.outlined,.icon,.danger-text,.settings-dialog *):enabled:hover {
   background: var(--selection);
 }
-.settings-content .extension-client .plain.danger-text:enabled { color: var(--destructive); }
-.settings-content .extension-client .plain.danger-text:enabled:hover {
+.settings-content :is(.extension-client,.mcp-settings) .plain.danger-text:enabled { color: var(--destructive); }
+.settings-content :is(.extension-client,.mcp-settings) .plain.danger-text:enabled:hover {
   background: color-mix(in srgb,var(--destructive) 10%,transparent);
 }
 .pairing-card, .snapshot-drawer { background: var(--sidebar); padding: 11px 15px; margin-block: 9px; border-radius: 8px; font-size: 13px; }
@@ -413,6 +413,37 @@
 .extension-client .setting-row { border: 0; padding-bottom: 1px; }
 .extension-settings .extension-client details { padding: 6px 0 12px 31px; color: var(--secondary); }
 .empty-clients { text-align: center; padding: 30px; }
+.settings-content .mcp-privacy { color: var(--foreground); font-weight: 490; }
+.mcp-settings .setting-row > div:first-child { flex: 1 1 220px; min-width: 0; }
+.mcp-settings [role=alert] { flex-basis: 100%; }
+.mcp-create .setting-row:first-child { border: 0; padding-bottom: 0; min-height: 0; }
+.mcp-create #mcp-name { flex: 1; min-width: 140px; }
+.mcp-scope, .mcp-scope label, .mcp-caption {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+}
+.mcp-scope { column-gap: 21px; }
+.mcp-scope label { cursor: pointer; min-height: 28px; }
+.settings-content .mcp-scope input[type=radio] {
+  cursor: pointer; width: 16px; height: 16px; padding: 0; accent-color: var(--ring); box-shadow: none;
+}
+.mcp-settings .paired-heading { flex-wrap: wrap; gap: 6px; }
+.mcp-settings .paired-heading h2 { margin-right: auto; }
+.mcp-settings .empty-clients { padding: 16px; background: var(--sidebar); border-radius: var(--radius); }
+.mcp-settings .extension-client details { padding: 6px 0 12px; color: var(--secondary); }
+.mcp-token { padding-block: 16px; }
+.mcp-token .data-controls input { flex: 1 1 180px; min-width: 0; letter-spacing: 0; }
+.mcp-token details { border-top: var(--soft-line); }
+.mcp-token pre { background: var(--background); padding: 12px; margin-block: 9px; border-radius: var(--radius); }
+.mcp-token > .action { margin-top: 8px; }
+.mcp-badge {
+  font-weight: 520; background: var(--selection); color: var(--ring); padding: 2px 7px;
+  border-radius: var(--radius); font-size: 12px;
+}
+.mcp-badge:is([data-outcome=rejected],[data-outcome=failed]) { background: var(--muted); color: var(--destructive); }
+.mcp-audit article { padding-block: 12px; border-bottom: var(--soft-line); font-size: 13px; }
+.mcp-caption bdi { font-weight: 560; font-size: 14px; }
+.mcp-caption time { margin-left: auto; color: var(--muted-foreground); font-size: 12.5px; }
+.mcp-audit article p:not(:empty) { margin-block: 4px; }
 .about-foltide .wordmark { font-size: 34px; gap: 11px; letter-spacing: -.035em; padding-top: 24px; }
 .about-foltide .wordmark img { width: 40px; height: 40px; }
 .about-foltide > p { padding-bottom: 28px; font-size: 13px; }
@@ -471,7 +502,7 @@
   .key-guide > div { min-height: 35px; }
 }
 @media (max-width:950px) {
-  .settings-page { grid-template-columns: 170px minmax(0,1fr); }
+  .settings-page { grid-template-columns: minmax(170px,max-content) minmax(0,1fr); }
   .settings-content { width: calc(100% - 40px); }
   .theme-choices { gap: 13px; }
   .setting-choices button { min-width: 76px; }
@@ -520,6 +551,11 @@
   .mini-nav i::after, .mini-list b, .mini-list i::after { height: 2px; }
   .mini-window[data-compact=false] b::after { margin-top: 3px; height: 1px; }
   .backup-card .data-controls { flex-basis: 100%; }
+}
+@media (max-width:450px) {
+  .mcp-settings .mcp-create .setting-row > div:first-child { flex-basis: 100%; }
+  .mcp-create .action { margin-left: auto; }
+  .settings-dialog table { table-layout: auto; }
 }
 @media (max-width:370px) {
   .setting-choices button { min-width: 58px; padding-inline: 4px; }

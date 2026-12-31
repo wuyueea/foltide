@@ -1,8 +1,9 @@
+import type { Locale } from '../../packages/ui/i18n'
 import { captureFields, captureValues, type CaptureForm } from './CaptureDetails'
 import { validNewTagState, type NewTagState } from './organization'
 
 export type SupplementResult = 'saved'|'rejected'|'unknown'
-export type Supplement = {label:string,run:(checkOnly:boolean)=>Promise<SupplementResult>,status?:SupplementResult}
+export type Supplement = {label:(locale:Locale)=>string,run:(checkOnly:boolean)=>Promise<SupplementResult>,status?:SupplementResult}
 export type StepRecord = {
   key:string,status?:SupplementResult,op?:string,sent?:Record<string,unknown>,tag?:NewTagState
 }

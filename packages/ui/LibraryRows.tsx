@@ -1,3 +1,5 @@
+import { formatMessage, useLocale } from './i18n'
+import { uiMessages } from './messages'
 import { Modal } from './Modal'
 import { createContext, type CSSProperties, useContext, useEffect, useRef, useState } from 'react'
 import { Check, Copy, Inbox, Tags, X } from 'lucide-react'
@@ -95,7 +97,7 @@ export function SiteMark({item}:{item:Resource}) {
   const real = image && failed!==image
   const icon = real && loaded?.src===image ? loaded.icon : undefined
   return <span ref={element} className={'site '+(real ? 'site-picture' : 'fallback')} aria-hidden="true" data-color={color%6}
-    data-contrast-dark={icon?.dark} data-contrast-light={icon?.light}
+    data-contrast-dark={icon?.dark} data-contrast-light={icon?.light} data-full-bleed={icon?.fullBleed}
     data-low-res={icon && Math.min(icon.width,icon.height)<64}
     style={icon && {'--icon-w':icon.width+'px','--icon-h':icon.height+'px'} as CSSProperties}>
     {real ? <img key={image} src={image} alt="" onError={()=>setFailed(image)}
@@ -110,6 +112,8 @@ export const RowTools = createContext<{
 }|null>(null)
 
 export function LibraryColumns({item,tabIndex,selecting}:{item:Resource,tabIndex:number,selecting:boolean}) {
+  const locale=useLocale()
+  const m=uiMessages(locale)
   const tools = useContext(RowTools)!
   const [showTags,setShowTags] = useState(false)
   const [copy,setCopy] = useState<'ok'|'failed'>()
@@ -131,16 +135,16 @@ export function LibraryColumns({item,tabIndex,selecting}:{item:Resource,tabIndex
   const first = tags[0]
   function tagButton(id:string,inline=false) {
     const active = tools.activeTags.has(id)
-    const name = tools.tags.get(id)
+    const name = tools.tags.get(id)!
     return <button key={id} className={inline ? 'tag-direct truncate' : 'inline-tag'}
-      aria-pressed={active} aria-label={(active ? '移除标签筛选 ' : '筛选标签 ')+name}
+      aria-pressed={active} aria-label={formatMessage(active ? m.removeTagFilter : m.filterTag,{name})}
       tabIndex={inline ? tabIndex : 0} onClick={()=>{
         if (!inline) setShowTags(false)
         tools.toggleTag(id)
       }}><b>#</b>{name}</button>
   }
-  const pin = item.pinned ? '取消固定' : '固定'
-  const inbox = item.inbox ? '移出收集箱' : '加入收集箱'
+  const pin = item.pinned ? m.unpin : m.pin
+  const inbox = item.inbox ? m.removeInbox : m.addInbox
   const created = 'created' in item && typeof item.created==='string' ? item.created : ''
   const minutes = Math.max(0,Math.floor((Date.now()-Date.parse(created))/60000))
   return <>
@@ -149,34 +153,35 @@ export function LibraryColumns({item,tabIndex,selecting}:{item:Resource,tabIndex
         <div className="tag-summary" data-selecting={selecting}>
           {selecting ? <span className="truncate"><b>#</b>{tools.tags.get(first)}</span> : tagButton(first,true)}
           {tags.length>1 && (selecting ? <span>+{tags.length-1}</span> :
-            <button className="tag-overflow" tabIndex={tabIndex} aria-label={'查看全部标签 '+item.title}
+            <button className="tag-overflow" tabIndex={tabIndex} aria-label={formatMessage(m.showTags,{title:item.title})}
               onClick={()=>setShowTags(true)}>+{tags.length-1}</button>)}
           {selecting ? <span className="tag-count"><Tags size={14}/>{tags.length}</span> :
-            <button className="tag-count" tabIndex={tabIndex} aria-label={'查看全部标签 '+item.title}
+            <button className="tag-count" tabIndex={tabIndex} aria-label={formatMessage(m.showTags,{title:item.title})}
               onClick={()=>setShowTags(true)}><Tags size={14}/>{tags.length}</button>}
         </div>
-        {showTags && <Modal title="全部标签" className="destination" close={()=>setShowTags(false)}>
-          <div className="flex justify-between items-center"><h2>全部标签</h2>
-            <button className="plain icon" aria-label="关闭标签" onClick={()=>setShowTags(false)}><X size={16}/></button>
+        {showTags && <Modal title={m.allTags} className="destination" close={()=>setShowTags(false)}>
+          <div className="flex justify-between items-center"><h2>{m.allTags}</h2>
+            <button className="plain icon" aria-label={m.closeTags} onClick={()=>setShowTags(false)}><X size={16}/></button>
           </div>
           {tags.map(id=>tagButton(id))}
         </Modal>}
       </>}
     </div>
     <div className="row-end">
-      {created && <time dateTime={created} title={new Date(created).toLocaleString('zh-CN')}>
-        {minutes<1 ? '刚刚' : minutes<60 ? minutes+' 分钟前' : minutes<1440 ? Math.floor(minutes/60)+' 小时前' :
-          new Date(created).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})}
+      {created && <time dateTime={created} title={new Date(created).toLocaleString(locale)}>
+        {minutes<1 ? m.justNow : minutes<60 ? formatMessage(m.minutesAgo,{count:minutes}) :
+          minutes<1440 ? formatMessage(m.hoursAgo,{count:Math.floor(minutes/60)}) :
+          new Date(created).toLocaleDateString(locale,{month:'short',day:'numeric'})}
       </time>}
       {!selecting && <div className="row-actions" data-copy={copy}>
         <button className="plain icon" tabIndex={tabIndex} aria-label={pin+' '+item.title} title={pin}
           disabled={tools.locked} aria-pressed={!!item.pinned} onClick={()=>tools.toggle(item.id,item.pinned?'unpin':'pin')}><DiagonalPin size={17}/></button>
         <button className="plain icon" tabIndex={tabIndex} aria-label={inbox+' '+item.title} title={inbox}
           disabled={tools.locked} aria-pressed={!!item.inbox} onClick={()=>tools.toggle(item.id,item.inbox?'outbox':'inbox')}><Inbox size={16}/></button>
-        <button className="plain icon" tabIndex={tabIndex} aria-label={'复制地址 '+item.title} title="复制地址" onClick={()=>void copyAddress()}>
+        <button className="plain icon" tabIndex={tabIndex} aria-label={m.copy+' '+item.title} title={m.copy} onClick={()=>void copyAddress()}>
           {copy==='ok' ? <Check size={17}/> : <Copy size={15}/>}
         </button>
-        {copy && <span role="status" className={copy==='ok' ? 'sr-only' : 'copy-failure'}>{copy==='ok'?'已复制网址':'复制失败'}</span>}
+        {copy && <span role="status" className={copy==='ok' ? 'sr-only' : 'copy-failure'}>{copy==='ok'?m.copied:m.copyFailed}</span>}
       </div>}
     </div>
   </>

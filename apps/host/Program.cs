@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.FileProviders;
 using System.Security.Cryptography;
 
+if (args is ["--mcp-stdio"]) return await McpStdio.RunAsync();
 if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 1;
 var ticket = Console.ReadLine();
 if (ticket?.Length != 64) return 1;
@@ -42,8 +43,9 @@ if (desktop != null)
 builder.WebHost.ConfigureKestrel(options =>
 {
     // Only the host reads preferences under the library lock. Isolated runs opt out of the fixed default.
+    var prefs = database.ReadPreferences();
     var port = desktop == null ? database.PreferredPort() :
-        database.ReadPreferences().ServicePort ?? (ephemeral ? 0 : Preferences.DefaultPort);
+        prefs.ServicePort ?? (ephemeral ? 0 : prefs.EffectiveDefaultPort());
     options.Listen(IPAddress.Loopback,port);
     options.Limits.MaxRequestBodySize = RequestLimit;
 });
@@ -70,7 +72,8 @@ app.Use(async (context, next) =>
         context.Response.Headers["Foltide-Instance"] = instance;
         if (desktop != null && request.Method == "GET") context.Response.Headers["Foltide-Mode"] = "desktop";
     }
-    if (!request.Path.StartsWithSegments("/api"))
+    var mcp = request.Path.StartsWithSegments("/mcp");
+    if (!mcp && !request.Path.StartsWithSegments("/api"))
     {
         await next();
         return;
@@ -86,9 +89,32 @@ app.Use(async (context, next) =>
     var launch = request.Path == "/api/launch-session";
     var exchange = request.Path == "/api/session" || request.Path == "/api/session/";
     var origin = request.Headers.Origin.ToString();
-    var validOrigin = control ? !request.Headers.ContainsKey("Origin") :
+    var validOrigin = control || mcp ? !request.Headers.ContainsKey("Origin") :
         extension ? Library.ExtensionOrigin(origin) : origin == "http://" + expected;
-    if (request.Method != "POST" || !validOrigin || request.ContentType != "application/json" ||
+    if (mcp)
+    {
+        if (!validOrigin || request.QueryString.HasValue ||
+            context.Features.GetRequiredFeature<IHttpRequestFeature>().RawTarget != "/mcp")
+        {
+            context.Response.StatusCode = 403;
+            return;
+        }
+        if (request.Method != "POST")
+        {
+            context.Response.Headers.Allow = "POST";
+            context.Response.StatusCode = 405;
+            return;
+        }
+        if (!System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(request.ContentType,out var media) ||
+            !string.Equals(media.MediaType,"application/json",StringComparison.OrdinalIgnoreCase) ||
+            media.Parameters.Count > 1 || media.Parameters.Count == 1 &&
+                !string.Equals(media.CharSet?.Trim('"'),"utf-8",StringComparison.OrdinalIgnoreCase))
+        {
+            context.Response.StatusCode = 415;
+            return;
+        }
+    }
+    else if (request.Method != "POST" || !validOrigin || request.ContentType != "application/json" ||
         request.QueryString.HasValue || (resume && request.Headers.TryGetValue("Sec-Fetch-Site",out var site)
             && site.ToString() != "same-origin"))
     {
@@ -104,7 +130,8 @@ app.Use(async (context, next) =>
     bool allowed;
     try
     {
-        allowed = control ? desktop?.Authorized(auth) == true :
+        allowed = mcp ? database.CanAccessMcp(auth) :
+            control ? desktop?.Authorized(auth) == true :
             extension ? database.CanAccessExtension(request) :
             resume ? database.CanResume(request) :
             launch ? desktop?.LaunchView(auth,consume:false) != null :
@@ -137,7 +164,7 @@ app.Use(async (context, next) =>
     transport.MaxRequestBodySize = length <= limit ? limit : limit + DrainAllowance;
     var source = request.Body;
     var aborted = context.RequestAborted;
-    using var buffer = control || extension || (!upload && length == null) ? new MemoryStream() : null;
+    using var buffer = mcp || control || extension || (!upload && length == null) ? new MemoryStream() : null;
     try
     {
         if (length > limit)
@@ -180,10 +207,11 @@ app.Use(async (context, next) =>
         return;
     }
 
-    if (control || extension)
+    if (mcp || control || extension)
     {
         var body = buffer!.ToArray();
-        await Manage(() => control ? database.DesktopRequest(desktop!,request.Path.Value!,body) :
+        await Manage(() => mcp ? database.McpRequest(auth,body) :
+            control ? database.DesktopRequest(desktop!,request.Path.Value!,body) :
             database.ExtensionRequest(request,body)).ExecuteAsync(context);
         return;
     }
@@ -234,21 +262,30 @@ app.MapPost("/api/site-icon/confirm", (HttpResponse response, SiteIconConfirmati
     Manage(() => database.SiteIcons.Confirm(body,confirmed:revision =>
         response.Headers["Foltide-Icon-Revision"] = revision.ToString(System.Globalization.CultureInfo.InvariantCulture))));
 app.MapPost("/api/desktop/port-info", (HttpContext context, EmptyRequest _) => {
-    var saved=database.ReadPreferences().ServicePort;
+    var prefs=database.ReadPreferences();
     return new {
-        actualPort=context.Connection.LocalPort, configuredPort=saved ?? Preferences.DefaultPort,
-        portFallback=desktop?.BusyPort!=null, busyPort=desktop?.BusyPort, ephemeral=ephemeral && saved==null
+        actualPort=context.Connection.LocalPort, configuredPort=prefs.EffectiveServicePort(),
+        defaultPort=Preferences.CurrentDefaultPort, portFallback=desktop?.BusyPort!=null,
+        busyPort=desktop?.BusyPort, ephemeral=ephemeral && prefs.ServicePort==null
     };
 });
 if (desktop != null)
     app.MapPost("/api/desktop-restart", (HttpResponse response, RestartRequest request) =>
-        request.ConfiguredPort is int expected && expected!=(database.ReadPreferences().ServicePort ?? Preferences.DefaultPort)
+        request.ConfiguredPort is int expected && expected!=database.ReadPreferences().EffectiveServicePort()
             ? Results.Conflict() : desktop.Restart(response));
 app.MapPost("/api/extension/clients", (HttpRequest request, EmptyRequest _) =>
     Manage(() => database.Clients("http://"+request.Host.Value)));
 app.MapPost("/api/extension/pairing-code", (HttpRequest request, EmptyRequest _) =>
     database.PairingCode("http://"+request.Host.Value));
 app.MapPost("/api/extension/revoke", (RevokeExtension body) => Manage(() => database.Revoke(body.ClientId)));
+app.MapPost("/api/mcp/clients", (HttpRequest request, System.Text.Json.JsonElement body) =>
+    Manage(() => database.McpClients("http://"+request.Host.Value,body)));
+app.MapPost("/api/mcp/clients/create", (HttpRequest request, System.Text.Json.JsonElement body) =>
+    Manage(() => database.CreateMcpClient("http://"+request.Host.Value,body)));
+app.MapPost("/api/mcp/clients/revoke", (System.Text.Json.JsonElement body) =>
+    Manage(() => database.RevokeMcp(body,all:false)));
+app.MapPost("/api/mcp/clients/revoke-all", (System.Text.Json.JsonElement body) =>
+    Manage(() => database.RevokeMcp(body,all:true)));
 app.MapPost("/api/library-generation", (EmptyRequest _) => database.LibraryGeneration());
 app.MapPost("/api/library-changes", (EmptyRequest _) => database.LibraryChanges());
 app.MapPost("/api/preferences", (PreferencesQuery query) => database.ReadPreferences());
@@ -302,7 +339,7 @@ app.MapPost("/api/purge", (HttpRequest request, PurgeRequest body) =>
 static bool DataError(Exception e) => e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException
     or InvalidDataException or System.Text.Json.JsonException;
 static IResult Unavailable() =>
-    Results.Json(new {error="无法验证或写入本地数据，请检查保护快照、磁盘空间和文件权限。"}, statusCode:503);
+    Results.Json(new {error="无法验证或写入本地数据，请检查保护快照、磁盘空间和文件权限。",errorCode="storage.unavailable"}, statusCode:503);
 
 static IResult Manage(Func<IResult> execute)
 {

@@ -1,6 +1,7 @@
+import {useMessages} from './messages'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Image, LoaderCircle, RefreshCw } from 'lucide-react'
-import { address } from './address'
+import { address } from '../../packages/ui/address'
 
 export type IconProps = {
   request?:(path:string,body:object)=>Promise<Response>
@@ -10,6 +11,7 @@ export type IconProps = {
 export function SiteIconAction({url,request,onIconChange,disabled,update=false}:IconProps & {
   url:string,disabled:boolean,update?:boolean
 }) {
+  const m=useMessages()
   const button = useRef<HTMLButtonElement>(null)
   const generation = useRef(0)
   const [status,setStatus] = useState<'idle'|'busy'|'failed'|'timeout'|'done'>('idle')
@@ -52,9 +54,9 @@ export function SiteIconAction({url,request,onIconChange,disabled,update=false}:
     <button ref={button} type="button" className="plain" aria-busy={busy}
       disabled={!request || disabled || busy || !address(url)} onClick={()=>void fetchIcon()}>
       <Icon size={14} aria-hidden="true"/>
-      {busy ? '获取中…' : failed ? '重试获取' : update || status==='done' ? '更新图标' : '获取图标'}
+      {busy ? m.iconBusy : failed ? m.iconRetry : update || status==='done' ? m.iconUpdate : m.iconGet}
     </button>
-    {failed && <span role="status">{status==='timeout' ? '获取超时' : '获取失败'}，保留当前图标</span>}
-    {status==='done' && <span role="status" className="sr-only">图标已更新</span>}
+    {failed && <span role="status">{status==='timeout' ? m.iconTimeout : m.iconFailed}{m.iconKept}</span>}
+    {status==='done' && <span role="status" className="sr-only">{m.iconDone}</span>}
   </div>
 }

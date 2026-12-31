@@ -160,7 +160,7 @@ sealed partial class Library
                         return Results.Ok(new {
                             trayClick=prefs.TrayClick ?? "library",quickClipboard=prefs.QuickClipboard ?? true,
                             quickHotkey=prefs.QuickHotkey ?? "",launchAtLogin=prefs.LaunchAtLogin ?? false,
-                            prefs.StartView,prefs.Accent,prefs.Theme
+                            prefs.StartView,prefs.Accent,prefs.Theme,prefs.Language,prefs.DefaultsVersion
                         });
                     default: return Results.NotFound();
                 }

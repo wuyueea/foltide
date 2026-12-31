@@ -1,3 +1,4 @@
+import {type messages, useMessages} from './messages'
 import {useLayoutEffect, useRef, useState} from 'react'
 import {ArrowDownUp, Check, CheckCheck, Ellipsis, Merge, Pencil, Search, Tags, Trash2} from 'lucide-react'
 import {CollectionDialog, ManagementSearch, useDraft} from '../../packages/ui/CollectionDialog'
@@ -17,13 +18,14 @@ function entries(value:string) {
   }
   return [...unique.values()]
 }
-function invalidName(name:string) {
-  return Array.from(name).length>40 ? '标签名称最多 40 个字符' :
+function invalidName(name:string,m:ReturnType<typeof messages>) {
+  return Array.from(name).length>40 ? m.tagNameLength :
     !/[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}]/u.test(normalize(name)) || /[\p{Cc}\uD800-\uDFFF]/u.test(name) ?
-      '请输入有效的标签名称' : ''
+      m.invalidTag : ''
 }
 
 function TagEditor({tags,rename,save,close}:TagProps) {
+  const m=useMessages()
   const draft=useDraft(rename?.name ?? '')
   const input=useRef<HTMLInputElement>(null)
   const queue=useRef<string[]>([])
@@ -34,8 +36,8 @@ function TagEditor({tags,rename,save,close}:TagProps) {
   const names=rename ? [clean(draft.committed)] : entries(draft.committed)
   const existing=new Set(tags.filter(tag=>tag.id!==rename?.id).map(tag=>normalize(tag.name)))
   const fresh=names.filter(name=>!existing.has(normalize(name)))
-  const problem=!names.length?'请输入标签名称':names.map(invalidName).find(Boolean) ||
-    (rename && separators.test(names[0])?'请只输入一个标签名称':!fresh.length?'已有同名标签，可直接复用':'')
+  const problem=!names.length?m.enterTagName:names.map(name=>invalidName(name,m)).find(Boolean) ||
+    (rename && separators.test(names[0])?m.oneTag:!fresh.length?m.reuseTag:'')
   function cancel() {
     if (draft.input.value!==(rename?.name ?? '')) setGuard(true)
     else close()
@@ -60,17 +62,17 @@ function TagEditor({tags,rename,save,close}:TagProps) {
     } catch (reason) {
       setStatus(reason instanceof Error && 'readOnly' in reason ? 'read' :
         reason instanceof Error && 'retry' in reason && reason.retry===true ? 'retry' : 'edit')
-      setError(reason instanceof Error ? reason.message : '保存失败，请重试')
+      setError(reason instanceof Error ? reason.message : m.saveRetry)
       input.current?.focus()
     }
   }
   return <>
-    <CollectionDialog title={rename?'重命名标签':'新建标签'} kind="tag-editor" close={locked?undefined:cancel}>
+    <CollectionDialog title={rename?m.renameTag:m.newTag} kind="tag-editor" close={locked?undefined:cancel}>
       <div className="collection-fields">
         <label className="tag-name-field">
           <span aria-hidden="true">#</span>
-          <input ref={input} data-initial id="tag-edit" aria-label="标签名称" readOnly={locked} autoComplete="off"
-            placeholder={rename?'标签名称':'输入或粘贴多个标签'} {...draft.input}
+          <input ref={input} data-initial id="tag-edit" aria-label={m.tagName} readOnly={locked} autoComplete="off"
+            placeholder={rename?m.tagName:m.pasteTags} {...draft.input}
             onInput={()=>setError('')} aria-invalid={!!error} aria-describedby={error?'tag-edit-error':undefined}
             onPaste={e=>{
               const text=e.clipboardData.getData('text/plain')
@@ -84,21 +86,21 @@ function TagEditor({tags,rename,save,close}:TagProps) {
         </label>
         {error && <p id="tag-edit-error" role="alert">{error}</p>}
         {!rename && !!names.length && <div className="draft-tags">
-          {names.map(name=><span key={name}>#{name}<small>{existing.has(normalize(name))?'已有':'新建'}</small></span>)}
+          {names.map(name=><span key={name}>#{name}<small>{existing.has(normalize(name))?m.existing:m.create}</small></span>)}
         </div>}
       </div>
       <div className="collection-footer">
-        <button className="plain" disabled={locked} onClick={cancel}>取消</button>
+        <button className="plain" disabled={locked} onClick={cancel}>{m.cancel}</button>
         <button className="action" disabled={status==='saving'} onClick={submit}>
-          {status==='saving'?'保存中':status==='read'?'重新读取':status==='retry'?'核对并重试':rename?'保存改名':'创建标签'}
+          {status==='saving'?m.saving:status==='read'?m.reread:status==='retry'?m.checkRetry:rename?m.saveRename:m.createTag}
         </button>
       </div>
     </CollectionDialog>
-    {guard && <CollectionDialog title="保存修改？" kind="tag-guard" close={()=>setGuard(false)}>
-      <div className="collection-fields">标签名称尚未保存。</div>
+    {guard && <CollectionDialog title={m.saveChanges} kind="tag-guard" close={()=>setGuard(false)}>
+      <div className="collection-fields">{m.unsavedTag}</div>
       <div className="collection-footer">
-        <button className="plain" onClick={close}>放弃修改</button>
-        <button className="action" disabled={!!problem} onClick={submit}>保存并离开</button>
+        <button className="plain" onClick={close}>{m.discard}</button>
+        <button className="action" disabled={!!problem} onClick={submit}>{m.saveLeave}</button>
       </div>
     </CollectionDialog>}
   </>
@@ -107,17 +109,18 @@ function TagEditor({tags,rename,save,close}:TagProps) {
 function MergeDialog({merge,targets,tags,close}:{
   merge:TagMerge,targets:Tag[],tags:Tag[],close:()=>void
 }) {
+  const m=useMessages()
   const {phase,plan,locked,message}=merge
   const [keep,setKeep]=useState(plan?.keepId ?? targets[0].id)
   const stale=targets.some(item=>!tags.some(t=>t.id===item.id && t.version===item.version))
   const ready=phase==='ready' && plan?.keepId===keep && !stale
-  const resume=phase==='unknown'?'重新核对':phase==='retry'?'按原操作号重试':phase==='read'?'重新读取':''
+  const resume=phase==='unknown'?m.checkAgain:phase==='retry'?m.retryId:phase==='read'?m.reread:''
   const busy=['previewing','saving','checking','reading'].includes(phase)
   const exhausted=stale && !locked
-  return <CollectionDialog title="合并标签" kind="merge-dialog" close={locked?undefined:close}>
+  return <CollectionDialog title={m.mergeTags} kind="merge-dialog" close={locked?undefined:close}>
     <div className="collection-fields">
-      <p>选择保留名称，其余 {targets.length-1} 个标签将移至回收站。</p>
-      <fieldset disabled={locked || exhausted} aria-label="保留名称">
+      <p>{m.fmt(m.chooseKeep,{tags:m.tagCount(targets.length-1)})}</p>
+      <fieldset disabled={locked || exhausted} aria-label={m.keep}>
         {targets.map(tag=>{
           const item=plan?.tags.find(t=>t.id===tag.id)
           return <label key={tag.id}>
@@ -126,43 +129,46 @@ function MergeDialog({merge,targets,tags,close}:{
               merge.preview(targets,tag.id)
             }}/>
             <b>#</b><span title={tag.name}>{tag.name}</span>
-            {item && <small>{item.count} 项</small>}
+            {item && <small>{m.items(item.count)}</small>}
           </label>
         })}
       </fieldset>
       {plan && plan.keepId===keep && <p className="merge-summary">
-        <span>共 {plan.relationCount} 条关联，</span><span>合并后关联 <strong>{plan.resourceCount}</strong> 项资源，</span><span>去掉 {plan.duplicateCount} 条重复关联。</span>
+        <span>{m.fmt(m.beforeMerge,{count:plan.relationCount})}</span><span>{m.mergeAfter} <strong>{plan.resourceCount}</strong>{plan.resourceCount===1?m.linkedOne:m.linkedMany}</span><span>{m.fmt(m.removedDuplicates,{count:plan.duplicateCount})}</span>
       </p>}
-      {(message || exhausted) && <p role={busy?'status':'alert'}>{exhausted?'标签已变化，请返回重新选择':message}</p>}
+      {(message || exhausted) && <p role={busy?'status':'alert'}>{exhausted?m.mergeStale:message}</p>}
     </div>
     <div className="collection-footer">
-      <button className="plain" disabled={locked} onClick={close}>取消</button>
+      <button className="plain" disabled={locked} onClick={close}>{m.cancel}</button>
       <button className="action" disabled={busy || exhausted || (locked && !resume)}
         onClick={()=>resume ? merge.resume() : ready ? merge.confirm() : merge.preview(targets,keep)}>
-        {resume || (busy?'处理中…':ready?'确认合并':'重新预览')}
+        {resume || (busy?m.working:ready?m.confirmMerge:m.previewAgain)}
       </button>
     </div>
   </CollectionDialog>
 }
 
 export function TagManager(props:TagProps) {
+  const m=useMessages()
   const {tags,counts,create,rename,mergeFrom,deleteTag,deleteTags,close,merge}=props
   const [editing,setEditing]=useState<Tag>()
   const [multi,setMulti]=useState(!!mergeFrom)
   const multiToggle=useRef<HTMLButtonElement>(null)
   const [selected,setSelected]=useState<Tag[]>(mergeFrom?[mergeFrom]:[])
   const [targets,setTargets]=useState<Tag[]>()
-  const [filter,setFilter]=useState(0)
-  const [sort,setSort]=useState('使用最多')
+  const filters=['all','unused','once'] as const
+  const [filter,setFilter]=useState<typeof filters[number]>('all')
+  const sorts=['most','byName','least'] as const
+  const [sort,setSort]=useState<typeof sorts[number]>('most')
   const query=useDraft('')
   const menu=useObjectMenu()
   const list=useRef<HTMLDivElement>(null)
   const term=normalize(clean(query.committed))
   const usage=(tag:Tag)=>counts?.get(tag.id) ?? 0
   const results=tags.filter(tag=>normalize(tag.name).includes(term))
-  const groups=[results,results.filter(t=>usage(t)===0),results.filter(t=>usage(t)===1)]
-  const visible=groups[filter].slice().sort((a,b)=>sort==='按名称'?a.name.localeCompare(b.name,'zh-CN'):
-    (sort==='使用最多'?-1:1)*(usage(a)-usage(b)))
+  const groups={all:results,unused:results.filter(t=>usage(t)===0),once:results.filter(t=>usage(t)===1)}
+  const visible=groups[filter].slice().sort((a,b)=>sort==='byName'?a.name.localeCompare(b.name,m.locale):
+    (sort==='most'?-1:1)*(usage(a)-usage(b)))
   const versions=new Map(tags.map(tag=>[tag.id,tag.version]))
   const valid=selected.filter(item=>versions.get(item.id)===item.version)
   const chosen=new Set(valid.map(item=>item.id))
@@ -185,7 +191,7 @@ export function TagManager(props:TagProps) {
   }
   function showAll() {
     query.commit('')
-    setFilter(0)
+    setFilter('all')
     focusSearch()
   }
   function selectAll() {
@@ -213,7 +219,7 @@ export function TagManager(props:TagProps) {
       setSelected([])
       setMulti(false)
       query.commit('')
-      setFilter(0)
+      setFilter('all')
       merge.reset()
       requestAnimationFrame(focusSearch)
     }
@@ -231,13 +237,13 @@ export function TagManager(props:TagProps) {
   }
   function controls(tag:Tag) {
     return menu.controls([
-      {label:'重命名',icon:<Pencil size={16}/>,run:()=>setEditing(tag)},
-      {label:'标签合并',icon:<Merge size={16}/>,disabled:!merge,run:()=>{choose([tag]);setMulti(true)}},
-      {label:'移至回收站',icon:<Trash2 size={16}/>,danger:true,disabled:!deleteTag,run:()=>{close();deleteTag?.(tag)}},
+      {label:m.rename,icon:<Pencil size={16}/>,run:()=>setEditing(tag)},
+      {label:m.tagMerge,icon:<Merge size={16}/>,disabled:!merge,run:()=>{choose([tag]);setMulti(true)}},
+      {label:m.toTrash,icon:<Trash2 size={16}/>,danger:true,disabled:!deleteTag,run:()=>{close();deleteTag?.(tag)}},
     ],()=>setEditing(tag))
   }
   return <>
-    <CollectionDialog kind="object-manager tag-manager" title="管理标签" count={tags.length}
+    <CollectionDialog kind="object-manager tag-manager" title={m.manageTags} count={tags.length}
       close={close} dismissHint={()=>{
         if (menu.dismiss()) return true
         if (!multi) return false
@@ -263,49 +269,49 @@ export function TagManager(props:TagProps) {
         }
       }}>
         <div className="tag-tools">
-          <ManagementSearch kind="标签" query={query}/>
+          <ManagementSearch kind="tags" query={query}/>
           <div className="tag-controls">
-            <label><ArrowDownUp size={14}/>{sort}
-              <select aria-label="标签排序" value={sort} onChange={e=>setSort(e.target.value)}>
-                {['使用最多','按名称','使用最少'].map(value=><option key={value}>{value}</option>)}
+            <label><ArrowDownUp size={14}/>{m[sort]}
+              <select aria-label={m.tagSort} value={sort} onChange={e=>setSort(sorts[e.target.selectedIndex])}>
+                {sorts.map(value=><option key={value} value={value}>{m[value]}</option>)}
               </select>
             </label>
             <button ref={multiToggle} className="plain" aria-pressed={multi} onClick={()=>multi?exit():setMulti(true)}>
-              <CheckCheck size={15}/>{multi?'退出多选':'多选'}
+              <CheckCheck size={15}/>{multi?m.exitMulti:m.multi}
             </button>
           </div>
         </div>
         <div className="tag-types">
-          {['全部','未使用','仅用一次'].map((name,i)=><button key={name} aria-label={name} aria-pressed={filter===i}
-            onClick={()=>setFilter(i)}>{name}<small>{groups[i].length}</small></button>)}
+          {filters.map(id=><button key={id} aria-label={m[id]} aria-pressed={filter===id}
+            onClick={()=>setFilter(id)}>{m[id]}<small>{groups[id].length}</small></button>)}
         </div>
         <div className="collection-list" ref={list}>
           {visible.map(tag=>{
             const actions=controls(tag)
             return <div className="manager-tag" key={tag.id} data-selected={chosen.has(tag.id)}>
               <button className="plain" data-tag-row {...(!multi && actions)} onClick={()=>activate(tag)}
-                aria-label={(multi?'选择 ':'重命名 ')+tag.name} aria-pressed={multi?chosen.has(tag.id):undefined}>
+                aria-label={(multi?m.choose:m.renamePrefix)+tag.name} aria-pressed={multi?chosen.has(tag.id):undefined}>
                 {multi && <span className="tag-check" aria-hidden="true">{chosen.has(tag.id) && <Check size={12}/>}</span>}
                 <b aria-hidden="true">#</b><span className="truncate" title={tag.name}>{tag.name}</span>
-                <small>{usage(tag)} 项</small>
+                <small>{m.items(usage(tag))}</small>
               </button>
-              {!multi && <button className="plain icon" aria-label={'更多操作 '+tag.name} aria-haspopup="menu"
+              {!multi && <button className="plain icon" aria-label={m.moreActions+tag.name} aria-haspopup="menu"
                 onClick={actions.onContextMenu}><Ellipsis size={16}/></button>}
             </div>
           })}
           {!visible.length && <div className="manager-empty">
             {tags.length?<Search size={22} aria-hidden="true"/>:<Tags size={22} aria-hidden="true"/>}
-            <p role="status">{tags.length?'没有匹配的标签':'还没有标签'}</p>
-            {!!tags.length && <button onClick={showAll}>查看全部</button>}
+            <p role="status">{tags.length?m.noMatchingTags:m.noTags}</p>
+            {!!tags.length && <button onClick={showAll}>{m.viewAll}</button>}
           </div>}
         </div>
         {multi && <div className="collection-footer tag-batch">
           <button className="plain" disabled={!visible.length} onClick={selectAll}>
-            {all?'取消全选当前结果':'全选当前结果'}
+            {all?m.deselectAll:m.selectAll}
           </button>
-          <span role="status">已选 {valid.length}{!!hidden.length && '，隐藏 '+hidden.length+' 项'}</span>
-          <button className="plain" disabled={!deleteTags || !valid.length} onClick={()=>{close();deleteTags?.(valid)}}>移至回收站</button>
-          <button className="action" disabled={!merge || valid.length<2} onClick={combine}>合并标签</button>
+          <span role="status">{m.fmt(m.selected,{count:valid.length})}{!!hidden.length && m.fmt(m.hidden,{items:m.items(hidden.length)})}</span>
+          <button className="plain" disabled={!deleteTags || !valid.length} onClick={()=>{close();deleteTags?.(valid)}}>{m.toTrash}</button>
+          <button className="action" disabled={!merge || valid.length<2} onClick={combine}>{m.mergeTags}</button>
         </div>}
       </div>
       {menu.node}

@@ -18,7 +18,7 @@ async function fixture(t) {
   await post('save-preferences',{...await post('preferences'),startView:'home'})
   const browser = await chromium.launch({channel:'chrome',headless:true,chromiumSandbox:true})
   t.after(()=>browser.close())
-  const context = await browser.newContext({viewport:{width:1280,height:631},deviceScaleFactor:1.5,serviceWorkers:'block'})
+  const context = await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:631},deviceScaleFactor:1.5,serviceWorkers:'block'})
   const requests = []
   context.on('request',request=>{
     const url = new URL(request.url())

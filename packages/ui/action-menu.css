@@ -4,6 +4,9 @@
   max-height:min(var(--available-height),100dvh - 12px);
 }
 .action-positioner .object-menu { overflow-y:auto; overscroll-behavior:contain }
+.action-positioner .object-menu:not(.collection-object) {
+  width:max-content; min-width:min(185px,100vw - 12px); max-width:calc(100vw - 12px);
+}
 .action-positioner [role=menuitem][aria-disabled=true] {
   color:var(--muted-foreground);
   cursor:not-allowed;

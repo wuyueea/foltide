@@ -1,3 +1,4 @@
+import {useMessages} from './messages'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Group, Panel, Separator, type PanelImperativeHandle } from 'react-resizable-panels'
@@ -8,12 +9,13 @@ import './detail-split.css'
 export function Inspector({sheet,bin=false,children,close,escape=close}:{
   sheet:boolean,bin?:boolean,children:ReactNode,close:()=>void,escape?:()=>void
 }) {
+  const m=useMessages()
   const host = useRef<HTMLDivElement>(null)
   const pane = useRef<HTMLDivElement>(null)
   function focus() {
     const node = pane.current
     if (!node || node.contains(document.activeElement)) return false
-    return node.querySelector<HTMLElement>('[aria-label="关闭详情"]') ?? node
+    return node.querySelector<HTMLElement>('[data-close-detail]') ?? node
   }
   useLayoutEffect(()=>{
     if (sheet) {
@@ -33,7 +35,7 @@ export function Inspector({sheet,bin=false,children,close,escape=close}:{
         {sheet && <Dialog.Backdrop className={bin?'bin-shade':'detail-shade'}/>}
         <Dialog.Popup render={<aside/>} hidden={false} ref={pane} initialFocus={sheet?focus:false} finalFocus={false}
           role={sheet?'dialog':'complementary'} aria-modal={sheet || undefined}
-          aria-label={bin?'回收站详情':'资源详情'} className={bin?'restore-drawer':'library-detail'}>
+          aria-label={bin?m.trashDetails:m.resourceDetails} className={bin?'restore-drawer':'library-detail'}>
           {children}
         </Dialog.Popup>
       </Dialog.Portal>
@@ -47,6 +49,7 @@ type Props = {
 }
 
 export function DetailSplit({bin,sheet,open,width,remember,list,children}:Props) {
+  const m=useMessages()
   const panel = useRef<PanelImperativeHandle>(null)
   const kind = bin?'bin':'library'
   const split = open && !sheet
@@ -62,7 +65,7 @@ export function DetailSplit({bin,sheet,open,width,remember,list,children}:Props)
     <Panel className="list-pane" minSize={split?sizes.list:0} style={{overflow:'visible'}}>
       {list}
     </Panel>
-    {split && <Separator className="detail-seam" aria-label="调整详情宽度" title="拖动调整详情宽度"/>}
+    {split && <Separator className="detail-seam" aria-label={m.resizeDetail} title={m.dragDetail}/>}
     {open && <Panel id={kind+'-inspector'} panelRef={panel} className="inspector-pane"
       groupResizeBehavior="preserve-pixel-size" style={{overflow:'visible'}}
       defaultSize={sheet?0:width} minSize={sheet?0:sizes.min} maxSize={sheet?0:sizes.max}>

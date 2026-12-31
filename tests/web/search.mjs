@@ -28,26 +28,24 @@ async function library(t,fixtures=[]) {
   t.after(()=>server.close())
   const origin = 'http://127.0.0.1:'+server.address().port
   const id = crypto.randomUUID()
+  const host = await startHost(id,true)
+  t.after(()=>host.stop())
+  let token
   if (fixtures.length) {
-    const seed = await startHost(id,true)
-    async function post(path,body,token) {
-      const response = await fetch(seed.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
-        headers:{Origin:seed.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
+    async function post(path,body,credential) {
+      const response = await fetch(host.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
+        headers:{Origin:host.origin,'Content-Type':'application/json',Authorization:'Bearer '+credential}})
       assert.equal(response.status,200)
       return response.json()
     }
-    try {
-      const {token} = await post('session',{},seed.ticket)
-      for (const [i,{path='/page/'+i,...values}] of fixtures.entries()) {
-        const {item} = await post('save',{op:crypto.randomUUID(),url:origin+path},token)
-        const versions = Object.fromEntries(Object.keys(values).map(key=>[key,1]))
-        await post('edit',{id:item.id,op:crypto.randomUUID(),versions,values},token)
-      }
-    } finally { await seed.stop() }
+    token = (await post('session',{},host.ticket)).token
+    for (const [i,{path='/page/'+i,...values}] of fixtures.entries()) {
+      const {item} = await post('save',{op:crypto.randomUUID(),url:origin+path},token)
+      const versions = Object.fromEntries(Object.keys(values).map(key=>[key,1]))
+      await post('edit',{id:item.id,op:crypto.randomUUID(),versions,values},token)
+    }
   }
-  const host = await startHost(id,!fixtures.length)
-  t.after(()=>host.stop())
-  const browser = await openLibrary(host,true)
+  const browser = await openLibrary(host,true,undefined,{token})
   t.after(()=>browser.close())
   const {page} = browser
   page.setDefaultTimeout(10000)

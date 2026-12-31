@@ -15,27 +15,24 @@ async function organize(post,kind,resourceIds,options={}) {
 
 async function library(t,setup) {
   const id = uuid()
-  const seed = await startHost(id,true)
-  let token = seed.ticket
+  const host = await startHost(id,true)
+  t.after(()=>host.stop())
+  let token = host.ticket
   async function post(path,body) {
-    const response = await fetch(seed.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
-      headers:{Origin:seed.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
+    const response = await fetch(host.origin+'/api/'+path,{method:'POST',body:JSON.stringify(body),
+      headers:{Origin:host.origin,'Content-Type':'application/json',Authorization:'Bearer '+token}})
     assert.equal(response.status,200,path)
     return response.json()
   }
-  try {
-    token = (await post('session',{})).token
-    const ids = []
-    for (const title of ['海风','海潮','海浪','山川']) {
-      const {item} = await post('save',{op:uuid(),url:'https://travel.example/guide#'+ids.length})
-      await post('edit',{op:uuid(),id:item.id,versions:{title:1},values:{title}})
-      ids.push(item.id)
-    }
-    await setup?.(post,ids)
-  } finally { await seed.stop() }
-  const host = await startHost(id)
-  t.after(()=>host.stop())
-  const browser = await openLibrary(host,true)
+  token = (await post('session',{})).token
+  const ids = []
+  for (const title of ['海风','海潮','海浪','山川']) {
+    const {item} = await post('save',{op:uuid(),url:'https://travel.example/guide#'+ids.length})
+    await post('edit',{op:uuid(),id:item.id,versions:{title:1},values:{title}})
+    ids.push(item.id)
+  }
+  await setup?.(post,ids)
+  const browser = await openLibrary(host,true,undefined,{token})
   t.after(()=>browser.close())
   const {page} = browser
   page.setDefaultTimeout(5000)

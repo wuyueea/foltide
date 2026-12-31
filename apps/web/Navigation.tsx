@@ -1,3 +1,5 @@
+import type {Locale} from '../../packages/ui/i18n'
+import {messages, useMessages} from './messages'
 import { Modal } from '../../packages/ui/Modal'
 import { useDroppable } from '@dnd-kit/core'
 import { activeModal } from '../../packages/ui/modalState'
@@ -33,21 +35,23 @@ type Navigation = CollectionStore & {
   dragState?:(id:CollectionId)=>string|undefined
 }
 
-export function rangeLabel(range:string|undefined,index:CollectionStore['index'],tags:Navigation['tags']=[]) {
+export function rangeLabel(range:string|undefined,index:CollectionStore['index'],tags:Navigation['tags'],locale:Locale) {
+  const m=messages(locale)
   if (range?.startsWith('tag:')) {
     const tag=tags.find(item=>item.id===range.slice(4))
-    return tag ? '#'+tag.name : '全部资源'
+    return tag ? '#'+tag.name : m.allResources
   }
-  if (range==='home') return '首页'
-  if (range==='inbox') return '收集箱'
-  if (range==='recent') return '最近收藏'
-  if (range==='pinned') return '已固定'
-  if (range==='recycle-bin') return '回收站'
-  if (range==='settings') return '设置'
-  return range ? index[range]?.name ?? '全部资源' : '全部资源'
+  if (range==='home') return m.home
+  if (range==='inbox') return m.inbox
+  if (range==='recent') return m.recent
+  if (range==='pinned') return m.pinned
+  if (range==='recycle-bin') return m.trash
+  if (range==='settings') return m.settings
+  return range ? index[range]?.name ?? m.allResources : m.allResources
 }
 
 export function useNavigation(options:Navigation) {
+  const m=useMessages()
   const {current,disabled,dragState,recycleCount=0} = options
   const [narrow,setNarrow] = useState(()=>matchMedia(narrowNavigation).matches)
   const [drawer,setDrawer] = useState(false)
@@ -97,22 +101,22 @@ export function useNavigation(options:Navigation) {
   function groupControls(item:typeof options.index[string]) {
     const edit=()=>{dismiss();collections.edit(item)}
     return menu.controls([
-      {label:'编辑集合',icon:<Pencil size={16}/>,run:edit},
-      {label:'全选集合资源',icon:<CheckCheck size={16}/>,run:()=>{dismiss();options.selectCollection?.(item.id)},
+      {label:m.editCollection,icon:<Pencil size={16}/>,run:edit},
+      {label:m.selectCollection,icon:<CheckCheck size={16}/>,run:()=>{dismiss();options.selectCollection?.(item.id)},
         disabled:!options.selectCollection || !counts.get(item.id)},
-      {label:'移至回收站',icon:<Trash2 size={16}/>,danger:true,disabled:!options.delete,run:()=>{dismiss();options.delete?.(item)}},
+      {label:m.toTrash,icon:<Trash2 size={16}/>,danger:true,disabled:!options.delete,run:()=>{dismiss();options.delete?.(item)}},
     ],edit)
   }
   function tagControls(tag:Tag) {
     const rename=()=>{dismiss();options.manageTags(false,tag)}
     return menu.controls([
-      {label:'重命名',icon:<Pencil size={16}/>,run:rename},
-      {label:'标签合并',icon:<Merge size={16}/>,run:()=>{dismiss();options.manageTags(false,undefined,tag)}},
-      {label:'移至回收站',icon:<Trash2 size={16}/>,danger:true,disabled:!options.deleteTag,run:()=>{dismiss();options.deleteTag?.(tag)}},
+      {label:m.rename,icon:<Pencil size={16}/>,run:rename},
+      {label:m.tagMerge,icon:<Merge size={16}/>,run:()=>{dismiss();options.manageTags(false,undefined,tag)}},
+      {label:m.toTrash,icon:<Trash2 size={16}/>,danger:true,disabled:!options.deleteTag,run:()=>{dismiss();options.deleteTag?.(tag)}},
     ],rename)
   }
   const {index,all,hint,dialogs,refreshHint} = collections
-  const name = rangeLabel(current,index,options.tags)
+  const name = rangeLabel(current,index,options.tags,m.locale)
   useLayoutEffect(refreshHint,[name,refreshHint])
 
   function handoff(event:React.FocusEvent<HTMLElement>) {
@@ -125,28 +129,28 @@ export function useNavigation(options:Navigation) {
     const next = document.querySelector<HTMLElement>(from instanceof HTMLSelectElement ?
       '.sidebar button[aria-pressed=true]' : '.scope-select select')
     if (next?.getClientRects().length) next.focus()
-    else document.querySelector<HTMLButtonElement>('aside button[aria-label="关闭详情"]')?.focus()
+    else document.querySelector<HTMLButtonElement>('aside button[data-close-detail]')?.focus()
   }
 
   const manage = <button className="manage-collections plain icon" disabled={disabled} onBlur={handoff}
-    onKeyDown={collections.collectionKey} onClick={collections.manage} {...hint} aria-label="管理集合">
+    onKeyDown={collections.collectionKey} onClick={collections.manage} {...hint} aria-label={m.manageCollections}>
     <FolderCog size={18}/>
   </button>
   const panel = <div className="sidebar" onBlur={handoff}>
     {menu.node}
     <TablerLicense/>
-    <nav aria-label="资源范围" {...collections.listKeys} ref={nav} onBlur={handoff}>
-      <button disabled={disabled} aria-pressed={current==='home'} onClick={()=>change('home')}><House size={19}/>首页</button>
-      <button disabled={disabled} aria-pressed={!current} onClick={()=>change()}><Layers size={19}/>全部资源<small aria-hidden="true">{options.rows.length}</small></button>
-      <button disabled={disabled} aria-pressed={current==='inbox'} onClick={()=>change('inbox')}><Inbox size={19}/>收集箱{count('inbox')}</button>
-      <button disabled={disabled} aria-pressed={current==='recent'} onClick={()=>change('recent')}><RecentClock/>最近收藏</button>
-      <button disabled={disabled} aria-pressed={current==='pinned'} onClick={()=>change('pinned')}><DiagonalPin/>已固定{count('pinned')}</button>
+    <nav aria-label={m.ranges} {...collections.listKeys} ref={nav} onBlur={handoff}>
+      <button disabled={disabled} aria-pressed={current==='home'} onClick={()=>change('home')}><House size={19}/>{m.home}</button>
+      <button disabled={disabled} aria-pressed={!current} onClick={()=>change()}><Layers size={19}/>{m.allResources}<small aria-hidden="true">{options.rows.length}</small></button>
+      <button disabled={disabled} aria-pressed={current==='inbox'} onClick={()=>change('inbox')}><Inbox size={19}/>{m.inbox}{count('inbox')}</button>
+      <button disabled={disabled} aria-pressed={current==='recent'} onClick={()=>change('recent')}><RecentClock/>{m.recent}</button>
+      <button disabled={disabled} aria-pressed={current==='pinned'} onClick={()=>change('pinned')}><DiagonalPin/>{m.pinned}{count('pinned')}</button>
       <section className="nav-block" data-expanded={showGroups}>
       <div className="collection-heading subtle">
-        <button aria-expanded={showGroups} onClick={()=>setShowGroups(!showGroups)}><ChevronDown size={14}/>集合</button>
-        <button className="side-manage manage-collections plain icon" aria-label="管理集合" {...hint} disabled={disabled}
+        <button aria-expanded={showGroups} onClick={()=>setShowGroups(!showGroups)}><ChevronDown size={14}/>{m.collections}</button>
+        <button className="side-manage manage-collections plain icon" aria-label={m.manageCollections} {...hint} disabled={disabled}
           onClick={()=>{dismiss();collections.manage()}}><Settings2 size={15}/></button>
-        <button ref={addCollection} className="plain icon" aria-label="新建集合" title="新建集合" disabled={disabled}
+        <button ref={addCollection} className="plain icon" aria-label={m.newCollection} title={m.newCollection} disabled={disabled}
           onClick={()=>{
             dismiss()
             // The sidebar can remount inside a closed drawer while the editor is open.
@@ -160,21 +164,21 @@ export function useNavigation(options:Navigation) {
           <CollectionMark item={item}/><span className="truncate">{item.name}</span>{count(item.id)}
         </button>
         <button className="plain icon edit-group" disabled={disabled} {...hint}
-          aria-label={'编辑集合 ' + item.name} onClick={()=>{dismiss();collections.edit(item)}}><Pencil size={15}/></button>
+          aria-label={m.fmt(m.editNamed,{name:item.name})} onClick={()=>{dismiss();collections.edit(item)}}><Pencil size={15}/></button>
       </CollectionTarget>)}
       </div>
       </section>
       <section className="nav-block" data-expanded={showTags}>
         <div className="collection-heading subtle">
-          <button aria-expanded={showTags} onClick={()=>setShowTags(!showTags)}><ChevronDown size={14}/>标签</button>
-          <button className="plain icon" aria-label="管理标签" disabled={disabled} onClick={()=>{dismiss();options.manageTags()}}><Settings2 size={15}/></button>
-          <button className="plain icon" aria-label="新建标签" disabled={disabled} onClick={()=>{dismiss();options.manageTags(true)}}><Plus size={17}/></button>
+          <button aria-expanded={showTags} onClick={()=>setShowTags(!showTags)}><ChevronDown size={14}/>{m.tags}</button>
+          <button className="plain icon" aria-label={m.manageTags} disabled={disabled} onClick={()=>{dismiss();options.manageTags()}}><Settings2 size={15}/></button>
+          <button className="plain icon" aria-label={m.newTag} disabled={disabled} onClick={()=>{dismiss();options.manageTags(true)}}><Plus size={17}/></button>
         </div>
         <div className="nav-scroll" hidden={!showTags}>
           {options.tags.map(tag=><div className="collection-nav" key={tag.id}>
             <button disabled={disabled} aria-pressed={current==='tag:'+tag.id} {...tagControls(tag)}
               onClick={()=>{dismiss();options.filterTag(tag.id)}}><b aria-hidden="true">#</b><span className="truncate">{tag.name}</span>{count(tag.id)}</button>
-            <button className="plain icon edit-group" disabled={disabled} aria-label={'重命名标签 '+tag.name}
+            <button className="plain icon edit-group" disabled={disabled} aria-label={m.fmt(m.renameNamed,{name:tag.name})}
               onClick={()=>{dismiss();options.manageTags(false,tag)}}><Pencil size={15}/></button>
           </div>)}
         </div>
@@ -183,23 +187,23 @@ export function useNavigation(options:Navigation) {
     <div className="sidebar-footer">
       {narrow && options.themeButton}
       <button disabled={disabled} aria-pressed={current==='recycle-bin'} onClick={()=>change('recycle-bin')}>
-        <Trash2 size={19}/>回收站<span>{recycleCount}</span></button>
-      <button disabled={disabled} aria-pressed={current==='settings'} onClick={()=>change('settings')}><Settings size={19}/>设置</button>
+        <Trash2 size={19}/>{m.trash}<span>{recycleCount}</span></button>
+      <button disabled={disabled} aria-pressed={current==='settings'} onClick={()=>change('settings')}><Settings size={19}/>{m.settings}</button>
     </div>
   </div>
-  const sidebar = narrow ? drawer && <Modal className="navigation-drawer" title="导航" close={dismiss}>
+  const sidebar = narrow ? drawer && <Modal className="navigation-drawer" title={m.navigation} close={dismiss}>
     {panel}
   </Modal> : panel
   const open = narrow && <button className="plain icon open-navigation" disabled={disabled}
-    aria-label="展开导航" aria-haspopup="dialog" ref={trigger}
+    aria-label={m.openNav} aria-haspopup="dialog" ref={trigger}
     onClick={()=>setDrawer(true)}><Menu size={16}/></button>
-  const quick = narrow && <nav className="quick-ranges" aria-label="快捷范围" ref={strip}>
-    <button disabled={disabled} aria-pressed={!current} onClick={()=>change()}><Layers/>全部资源</button>
-    <button disabled={disabled} aria-pressed={current==='inbox'} onClick={()=>change('inbox')}><Inbox/>收集箱</button>
-    <button disabled={disabled} aria-label="管理标签" aria-pressed={current?.startsWith('tag:') ?? false}
-      onClick={()=>options.manageTags()}><Tags/>标签<ChevronDown/></button>
-    <button disabled={disabled} aria-pressed={current==='recent'} onClick={()=>change('recent')}><RecentClock/>最近收藏</button>
-    <button disabled={disabled} aria-pressed={current==='pinned'} onClick={()=>change('pinned')}><DiagonalPin/>已固定</button>
+  const quick = narrow && <nav className="quick-ranges" aria-label={m.quickViews} ref={strip}>
+    <button disabled={disabled} aria-pressed={!current} onClick={()=>change()}><Layers/>{m.allResources}</button>
+    <button disabled={disabled} aria-pressed={current==='inbox'} onClick={()=>change('inbox')}><Inbox/>{m.inbox}</button>
+    <button disabled={disabled} data-manage-tags aria-label={m.manageTags} aria-pressed={current?.startsWith('tag:') ?? false}
+      onClick={()=>options.manageTags()}><Tags/>{m.tags}<ChevronDown/></button>
+    <button disabled={disabled} aria-pressed={current==='recent'} onClick={()=>change('recent')}><RecentClock/>{m.recent}</button>
+    <button disabled={disabled} aria-pressed={current==='pinned'} onClick={()=>change('pinned')}><DiagonalPin/>{m.pinned}</button>
     {all.map(item=><button key={item.id} disabled={disabled} data-collection={item.id}
       aria-pressed={current===item.id} onClick={()=>change(item.id)}><CollectionMark item={item}/>{item.name}</button>)}
   </nav>
@@ -207,7 +211,7 @@ export function useNavigation(options:Navigation) {
     <div className="scope-action" {...hint}>
       <h1 className="truncate">{name}</h1>
       <label className="scope-select"><ChevronDown size={16}/>
-        <select aria-label="切换资源范围" disabled={disabled} value={current ?? ''} onBlur={handoff}
+        <select aria-label={m.changeRange} disabled={disabled} value={current ?? ''} onBlur={handoff}
           onKeyDown={e=>{
             if (e.repeat && (e.key==='Enter' || e.key===' ') &&
                 !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229) e.preventDefault()
@@ -219,20 +223,20 @@ export function useNavigation(options:Navigation) {
             else if (id.startsWith('tag:')) options.filterTag(id.slice(4))
             else change(id || undefined)
           }}>
-          <option value="home">首页</option>
-          <option value="">全部资源</option>
-          <option value="inbox">收集箱</option>
-          <option value="recent">最近收藏</option>
-          <option value="pinned">已固定</option>
+          <option value="home">{m.home}</option>
+          <option value="">{m.allResources}</option>
+          <option value="inbox">{m.inbox}</option>
+          <option value="recent">{m.recent}</option>
+          <option value="pinned">{m.pinned}</option>
           {all.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-          {!!options.tags.length && <optgroup label="标签">
+          {!!options.tags.length && <optgroup label={m.tags}>
             {options.tags.map(tag=><option key={tag.id} value={'tag:'+tag.id}>#{tag.name}</option>)}
           </optgroup>}
-          <option value="recycle-bin">回收站 ({recycleCount})</option>
-          <option value="settings">设置</option>
-          <optgroup label="新建">
-            <option value="new:collection">新建集合</option>
-            <option value="new:tag">新建标签</option>
+          <option value="recycle-bin">{m.trash} ({recycleCount})</option>
+          <option value="settings">{m.settings}</option>
+          <optgroup label={m.create}>
+            <option value="new:collection">{m.newCollection}</option>
+            <option value="new:tag">{m.newTag}</option>
           </optgroup>
         </select>
       </label>

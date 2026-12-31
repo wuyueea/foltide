@@ -26,7 +26,7 @@ sealed partial class Library
         return Results.Ok(new {
             collections=state.Collections.Values.Select(c=>new {c.Id,c.Name,c.Icon,c.Color}),
             tags=state.Tags.Values.Select(t=>new {t.Id,t.Name}),counts=Counts(db),
-            preferences.Accent,preferences.Theme,libraryId
+            preferences.Accent,preferences.Theme,preferences.Language,libraryId
         });
     }
 

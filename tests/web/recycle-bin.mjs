@@ -8,6 +8,7 @@ const uuid = () => crypto.randomUUID()
 async function connect(t) {
   const id = uuid()
   const host = await startHost(id, true)
+  t.after(() => host.stop())
   let token = host.ticket
   async function post(path, body = {}, status = 200) {
     const response = await fetch(host.origin + '/api/' + path, {
@@ -166,7 +167,6 @@ test('B4-T11 · 集合和标签回收站读回及重启身份守恒', async t =>
 
 test('04B · 回收关系检索、跨页签条件、三类多选和原删除号变化防护', async t => {
   const seed = await connect(t)
-  t.after(() => seed.stop())
   await save(seed,'https://recycle.example/active','活跃资源')
   const resource = await save(seed,'https://recycle.example/guide','潮汐观测手册')
   const other = await save(seed,'https://recycle.example/chart','观测图表')
@@ -191,10 +191,7 @@ test('04B · 回收关系检索、跨页签条件、三类多选和原删除号�
     await seed.post('delete',{...intent,op:uuid(),preview})
   }
   const snapshot = await seed.post('recycle-bin')
-  await seed.stop()
-  const live = await startHost(seed.id,false)
-  t.after(()=>live.stop())
-  const browser = await openLibrary(live,true)
+  const browser = await openLibrary(seed,true,undefined,{token:seed.token})
   t.after(()=>browser.close())
   const {page} = browser
   const writes = []

@@ -58,7 +58,7 @@ static class Program
         if (args.Length==1 && args[0] is "--version" or "-v")
         {
             var version=typeof(Program).Assembly.GetName().Version;
-            Console.WriteLine($"foltide {version?.Major ?? 0}.{version?.Minor ?? 1}.{version?.Build ?? 0}");
+            Console.WriteLine("foltide "+(version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "0.2.0"));
             return 0;
         }
         var control=args.Contains("--control-stdio");
@@ -107,16 +107,16 @@ static class Program
             }
             if (host.StopTimedOut)
             {
-                if (integrate) MessageBox.Show("本机服务未能及时退出，请稍候再重新打开 Foltide。","Foltide");
-                else Emit(new {error="本机服务未能退出"});
+                if (integrate) MessageBox.Show(DesktopLocale.HostTimeout.Text,"Foltide");
+                else Emit(new {error=DesktopLocale.StopError.Text});
                 return 1;
             }
             return host.ExitCode;
         }
         catch when (!running)
         {
-            if (integrate) MessageBox.Show("无法启动本机服务。请检查程序文件、资源库占用与目录权限。","Foltide");
-            else Emit(new {error="桌面程序启动失败"});
+            if (integrate) MessageBox.Show(DesktopLocale.StartError.Text,"Foltide");
+            else Emit(new {error=DesktopLocale.DesktopStartError.Text});
             return 1;
         }
     }
@@ -133,20 +133,20 @@ sealed class DesktopContext : ApplicationContext
     bool closing;
     int revision;
     bool restarting;
-    bool confirming;
+    ExitPrompt? exitPrompt;
 
     public DesktopContext(HostClient client,bool integrate,string directory,bool silent)
     {
         host=client;
         preferences=host.Preferences().GetAwaiter().GetResult();
         quick=new QuickWindow(host,integrate,directory);
-        quick.Apply(preferences);
         quick.OpenLibrary+=(id,bin)=>_=OpenBrowser("library",item:id,bin:bin);
         void Reveal()
         {
-            if (!closing && !restarting && !confirming) _=quick.Begin(quick.Reveal);
+            if (!closing && !restarting && exitPrompt==null) _=quick.Begin(quick.Reveal);
         }
         commands=new TrayMenu(Open,Reveal,()=>Exit(false,prompt:true));
+        ApplyPreferences();
         if (integrate)
         {
             shell=new Integration(directory,()=>preferences.TrayClick,Open,Reveal,commands);
@@ -191,8 +191,8 @@ sealed class DesktopContext : ApplicationContext
                         }
                         catch (Exception)
                         {
-                            shell?.Warn("无法重启本机服务，请退出 Foltide 后重新打开。");
-                            if (shell==null) Program.Emit(new {error="本机服务重启失败"});
+                            shell?.Warn(DesktopLocale.RestartWarning.Text);
+                            if (shell==null) Program.Emit(new {error=DesktopLocale.RestartError.Text});
                             return;
                         }
                         finally { restarting=false; }
@@ -203,8 +203,17 @@ sealed class DesktopContext : ApplicationContext
         }
         catch (IOException) { }
         if (closing) return;
-        shell?.Warn("本机服务已退出，请退出 Foltide 后重新启动。");
-        if (!quick.Draft && !quick.Pending && !quick.Busy && !confirming) Exit(true);
+        shell?.Warn(DesktopLocale.HostExited.Text);
+        if (!quick.Draft && !quick.Pending && !quick.Busy && exitPrompt==null) Exit(true);
+    }
+
+    void ApplyPreferences()
+    {
+        DesktopLocale.Apply(preferences.Language);
+        commands.ApplyLocale(DesktopLocale.Current);
+        exitPrompt?.ApplyLocale();
+        quick.Apply(preferences);
+        shell?.Apply(preferences);
     }
 
     async Task RefreshPreferences()
@@ -215,14 +224,13 @@ sealed class DesktopContext : ApplicationContext
             var latest=await host.Preferences();
             if (closing || read!=revision) return;
             preferences=latest;
-            quick.Apply(latest);
-            shell?.Apply(latest);
+            ApplyPreferences();
         }
         catch (Exception)
         {
             if (closing) return;
             quick.Apply(preferences);
-            shell?.Warn("无法同步桌面偏好，请检查本机服务。");
+            shell?.Warn(DesktopLocale.PreferencesError.Text);
         }
     }
 
@@ -245,39 +253,39 @@ sealed class DesktopContext : ApplicationContext
         catch
         {
             if (closing) return;
-            if (shell==null) Program.Emit(new {error="无法生成重启链接"});
-            else shell.Warn("无法打开浏览器，请检查默认浏览器和本机服务。");
+            if (shell==null) Program.Emit(new {error=DesktopLocale.LaunchError.Text});
+            else shell.Warn(DesktopLocale.BrowserError.Text);
         }
     }
 
     bool Exit(bool confirm,bool prompt=false)
     {
         if (closing) return true;
-        if (confirming) return false;
+        if (exitPrompt!=null) return false;
         if (restarting)
         {
-            shell?.Warn("正在重启本机服务，请稍后再退出。");
+            shell?.Warn(DesktopLocale.Restarting.Text);
             return false;
         }
         if (quick.Busy)
         {
-            shell?.Warn("正在处理快捷窗操作，请稍后再退出。");
+            shell?.Warn(DesktopLocale.Busy.Text);
             return false;
         }
         if ((quick.Draft || quick.Pending) && !confirm)
         {
             if (!prompt) return false;
-            confirming=true;
+            using var dialog=new ExitPrompt(preferences,quick.Pending);
+            exitPrompt=dialog;
             try
             {
-                using var dialog=new ExitPrompt(preferences,quick.Pending);
                 if (dialog.ShowDialog(quick.Visible ? quick : null)!=DialogResult.Yes)
                 {
                     pump.BeginInvoke(commands.RestoreEntry);
                     return false;
                 }
             }
-            finally { confirming=false; }
+            finally { exitPrompt=null; }
             // Modal dispatch can process a restart notification.
             if (restarting || quick.Busy) return false;
         }
@@ -336,7 +344,7 @@ sealed class DesktopContext : ApplicationContext
                     default: Program.Emit(await quick.ControlCommand(command)); break;
                 }
             }
-            catch { Program.Emit(new {error="无法执行桌面命令"}); }
+            catch { Program.Emit(new {error=DesktopLocale.CommandError.Text}); }
         }
     }
 

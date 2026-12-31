@@ -35,7 +35,7 @@ async function main() {
     })
     if (stopping || !browser || browser.context.isClosed()) return
     browser.context.once('close',stop)
-    const ready = browser.page.getByRole('button',{name:'收藏',exact:true,disabled:false})
+    const ready = browser.page.locator('.header-actions button.capture:enabled, main.home-page')
     try { await Promise.race([quit.promise,ready.waitFor()]) }
     catch (error) {
       if (browser.page.isClosed() || browser.context.isClosed()) return

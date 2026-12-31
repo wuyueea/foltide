@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="zh-CN">
+<html>
 <head>
   <meta charset="utf-8">
   <title>Foltide</title>
   <link rel="stylesheet" href="popup.css">
-  <script src="popup.js" defer></script>
+  <script src="i18n.js"></script>
+  <script type="module" src="popup.js"></script>
 </head>
 <body>
 
@@ -174,39 +175,48 @@
     <symbol id="Zap" viewBox="0 0 24 24"><path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"></path></symbol>
   </svg>
   <header>
-    <button id="back" hidden title="返回" aria-label="返回"><svg aria-hidden="true"><use href="#ArrowLeft"/></svg></button>
+    <button id="back" hidden data-title="back" data-aria-label="back"><svg aria-hidden="true"><use href="#ArrowLeft"/></svg></button>
     <svg class="mark" id="logo" viewBox="0 0 32 32" aria-hidden="true">
       <path fill="var(--brand)" d="M2 27.7V14.1C2 9 4.1 6.7 8.6 5.4L24.9.7C26.2.3 27 1.1 27 2.4v2.9c0 1.6-.8 2.6-2.4 3.1L10.5 12.5C7 13.5 5.6 15.3 5.6 19v8.7a1.8 1.8 0 0 1-3.6 0Z"/>
       <path fill="var(--wave)" d="M7.6 29.8v-8.9c0-3.7 1.5-5.7 5.1-6.8L27.6 9.8c1.4-.4 2.4.3 2.4 1.8v3c0 1.8-.9 2.8-2.6 3.3L15 21.5c-2.6.8-3.8 2.2-3.8 4.8v3.5a1.8 1.8 0 0 1-3.6 0Z"/>
     </svg>
-    <strong><span id="heading">收藏当前页</span><span id="queueCount" class="sr-only" hidden></span></strong>
-    <a id="library" hidden target="_blank" rel="noopener noreferrer">资源库<svg aria-hidden="true"><use href="#ArrowUpRight"/></svg></a>
-    <button id="menuToggle" hidden popovertarget="menu" aria-haspopup="menu" aria-label="更多操作" title="更多操作"><svg aria-hidden="true"><use href="#Ellipsis"/></svg></button>
-    <button id="close" aria-label="关闭扩展" title="关闭"><svg aria-hidden="true"><use href="#X"/></svg></button>
+    <strong><span id="heading">Foltide</span><span id="queueCount" class="sr-only" hidden></span></strong>
+    <a id="library" hidden target="_blank" rel="noopener noreferrer"><span data-i18n="library"></span><svg aria-hidden="true"><use href="#ArrowUpRight"/></svg></a>
+    <button id="menuToggle" hidden popovertarget="menu" aria-haspopup="menu" data-aria-label="more" data-title="more"><svg aria-hidden="true"><use href="#Ellipsis"/></svg></button>
+    <button id="close" data-aria-label="closeExtension" data-title="close"><svg aria-hidden="true"><use href="#X"/></svg></button>
   </header>
-  <div popover id="menu" role="menu" aria-label="更多操作">
-    <button role="menuitem" id="refresh"><svg aria-hidden="true"><use href="#RefreshCw"/></svg>刷新</button>
-    <button role="menuitem" id="queueToggle"><svg aria-hidden="true"><use href="#ListRestart"/></svg>待同步<span id="queueLabel">0</span></button>
+  <div popover id="menu" role="menu" data-aria-label="more">
+    <button role="menuitem" id="refresh"><svg aria-hidden="true"><use href="#RefreshCw"/></svg><span data-i18n="refresh"></span></button>
+    <button role="menuitem" id="queueToggle"><svg aria-hidden="true"><use href="#ListRestart"/></svg><span data-i18n="pending"></span><span id="queueLabel">0</span></button>
     <hr>
-    <button role="menuitem" id="cancel"><svg aria-hidden="true"><use href="#Trash"/></svg>放弃本页草稿</button>
-    <button role="menuitem" id="disconnect"><svg aria-hidden="true"><use href="#LinkBroken"/></svg>断开配对</button>
+    <button role="menuitem" id="cancel"><svg aria-hidden="true"><use href="#Trash"/></svg><span data-i18n="discardDraft"></span></button>
+    <button role="menuitem" id="disconnect"><svg aria-hidden="true"><use href="#LinkBroken"/></svg><span data-i18n="disconnect"></span></button>
   </div>
   <div id="skeleton" aria-hidden="true"><b></b><b></b><b></b></div>
   <main>
     <p id="lastLink" class="notice"></p>
-    <p id="offline" class="warning" hidden><svg aria-hidden="true"><use href="#Clock"/></svg>本机服务离线，可先暂存。</p>
-    <p id="feedback" role="status" class="sr-only">正在识别当前页…</p>
+    <p id="offline" class="warning" hidden><svg aria-hidden="true"><use href="#Clock"/></svg><span data-i18n="offline"></span></p>
+    <p id="feedback" role="status" class="sr-only" data-i18n="checkingConsent"></p>
+    <section id="consent" aria-labelledby="heading" tabindex="0" hidden>
+      <p><strong data-i18n="consentPages"></strong> <span data-i18n="consentPagesBody"></span></p>
+      <p><strong data-i18n="consentConnection"></strong> <span data-i18n="consentConnectionBody"></span></p>
+      <p><strong data-i18n="consentStorage"></strong> <span data-i18n="consentStorageBody"></span></p>
+      <p><strong data-i18n="consentRetention"></strong> <span data-i18n="consentRetentionBody"></span></p>
+      <p><strong data-i18n="consentIcons"></strong> <span data-i18n="consentIconsBody"></span></p>
+      <p><strong data-i18n="consentUse"></strong> <span data-i18n="consentUseBody"></span></p>
+      <a href="https://github.com/wuyueea/foltide/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer"><span data-i18n="privacy"></span><svg aria-hidden="true"><use href="#ArrowUpRight"/></svg></a>
+    </section>
     <button id="waitingCount" class="warning" hidden><svg aria-hidden="true"><use href="#Clock"/></svg><span id="waitingLabel"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></button>
-    <section id="restricted" class="empty" hidden><svg aria-hidden="true"><use href="#ShieldAlert"/></svg>此页面无法收藏<small>请打开普通 HTTP(S) 网页。</small></section>
+    <section id="restricted" class="empty" hidden><svg aria-hidden="true"><use href="#ShieldAlert"/></svg><span data-i18n="restricted"></span><small><span data-i18n="openWebpage"></span></small></section>
     <form id="pair" hidden>
-      <a id="toSettings" target="_blank" rel="noopener noreferrer">前往设置生成配对码 <svg aria-hidden="true"><use href="#ArrowUpRight"/></svg></a>
-      <label>本机服务地址<input id="origin" value="http://127.0.0.1:42731" required autocomplete="off" spellcheck="false"></label>
-      <label>一次性配对码<input id="code" placeholder="5 分钟内有效" required autocomplete="off" spellcheck="false"></label>
+      <a id="toSettings" target="_blank" rel="noopener noreferrer"><span data-i18n="pairSettings"></span><svg aria-hidden="true"><use href="#ArrowUpRight"/></svg></a>
+      <label><span data-i18n="serviceAddress"></span><input id="origin" value="http://127.0.0.1:12345" required autocomplete="off" spellcheck="false"></label>
+      <label><span data-i18n="pairCode"></span><input id="code" data-placeholder="validFor" required autocomplete="off" spellcheck="false"></label>
     </form>
     <section id="pending" hidden>
       <p id="review" class="warning"></p>
       <ul id="queue"></ul>
-      <div id="emptyQueue" class="empty"><svg aria-hidden="true"><use href="#CloudCheck"/></svg>暂无待同步项</div>
+      <div id="emptyQueue" class="empty"><svg aria-hidden="true"><use href="#CloudCheck"/></svg><span data-i18n="emptyQueue"></span></div>
     </section>
     <section id="waiting" hidden>
       <p id="promise" class="warning"></p>
@@ -218,10 +228,11 @@
         <div class="headline"><strong id="name"></strong>
           <button id="getIcon">
             <svg aria-hidden="true"><use href="#Image"/></svg><svg aria-hidden="true"><use href="#RefreshCw"/></svg><svg aria-hidden="true"><use href="#LoaderCircle"/></svg><svg aria-hidden="true"><use href="#Check"/></svg>
-            <span id="iconLabel">获取图标</span>
+            <span id="iconLabel" data-i18n="getIcon"></span>
           </button>
         </div>
         <small id="address"></small>
+        <small id="iconHint" hidden data-i18n="httpsOnly"></small>
       </div>
     </section>
     <p id="iconError" role="alert"></p>
@@ -231,11 +242,11 @@
       <small id="source"></small>
     </section>
     <form id="capture" hidden novalidate>
-      <label id="titleLabel">名称<input id="title" autocomplete="off" placeholder="留空使用网站域名"></label>
+      <label id="titleLabel"><span data-i18n="name"></span><input id="title" autocomplete="off" data-placeholder="nameHint"></label>
       <details id="collections">
-        <summary><svg aria-hidden="true"><use href="#Folder"/></svg>集合<span id="groupCount"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
+        <summary><svg aria-hidden="true"><use href="#Folder"/></svg><span data-i18n="collections"></span><span id="groupCount"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
         <div>
-          <input id="filter" placeholder="搜索或新建集合" aria-label="搜索或新建集合" autocomplete="off">
+          <input id="filter" data-placeholder="searchCollections" data-aria-label="searchCollections" autocomplete="off">
           <div class="choices">
             <button type="button" id="create" hidden><svg aria-hidden="true"><use href="#Plus"/></svg><span id="createLabel"></span></button>
             <div id="groups"></div>
@@ -243,46 +254,50 @@
         </div>
       </details>
       <details id="tags">
-        <summary><svg aria-hidden="true"><use href="#Tag"/></svg>标签<span id="tagCount"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
+        <summary><svg aria-hidden="true"><use href="#Tag"/></svg><span data-i18n="tags"></span><span id="tagCount"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
         <div>
           <div id="entry">
-            <input id="tagInput" role="combobox" aria-label="输入标签" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false" autocomplete="off" placeholder="输入或粘贴标签">
+            <input id="tagInput" role="combobox" data-aria-label="enterTags" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false" autocomplete="off" data-placeholder="tagHint">
           </div>
-          <div id="suggestions" role="listbox" aria-label="标签候选"></div>
+          <div id="suggestions" role="listbox" data-aria-label="suggestions"></div>
         </div>
       </details>
       <details id="notes">
-        <summary><svg aria-hidden="true"><use href="#NotebookPen"/></svg>备注<span id="noteBrief"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
-        <div><textarea id="note" rows="3" aria-label="备注内容" placeholder="记下收藏的理由…"></textarea></div>
+        <summary><svg aria-hidden="true"><use href="#NotebookPen"/></svg><span data-i18n="notes"></span><span id="noteBrief"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
+        <div><textarea id="note" rows="3" data-aria-label="noteContent" data-placeholder="noteHint"></textarea></div>
       </details>
       <details id="sources">
-        <summary><svg aria-hidden="true"><use href="#Link"/></svg>发现来源<span id="sourceBrief"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
+        <summary><svg aria-hidden="true"><use href="#Link"/></svg><span data-i18n="source"></span><span id="sourceBrief"></span><svg aria-hidden="true"><use href="#ChevronRight"/></svg></summary>
         <div>
-          <input id="sourceName" aria-label="来源名称" placeholder="来源名称" autocomplete="off">
-          <input id="sourceUrl" aria-label="来源网址" placeholder="来源网址" autocomplete="off" spellcheck="false">
+          <input id="sourceName" data-aria-label="sourceName" data-placeholder="sourceName" autocomplete="off">
+          <input id="sourceUrl" data-aria-label="sourceUrl" data-placeholder="sourceUrl" autocomplete="off" spellcheck="false">
         </div>
       </details>
     </form>
   </main>
   <p id="formError" role="alert"></p>
   <footer id="actions" hidden>
-    <label id="inboxLabel" hidden><input type="checkbox" id="inbox" form="capture">加入收集箱</label>
-    <button id="save" form="capture" class="primary" hidden>收藏</button>
-    <button id="connect" form="pair" class="primary" hidden>连接 Foltide</button>
-    <a id="details" hidden target="_blank" rel="noopener noreferrer">查看详情</a>
-    <a id="toBin" class="primary" hidden target="_blank" rel="noopener noreferrer">查看回收站</a>
-    <button id="append" class="primary" hidden>追加归属</button>
-    <button id="viewQueue" hidden>查看待同步</button>
-    <button id="retryPage" class="primary" hidden>重试同步</button>
-    <button id="reviewPair" class="primary" hidden><svg aria-hidden="true"><use href="#Clock"/></svg>核对配对</button>
-    <button id="retry" class="primary" hidden>重试同步</button>
-    <button id="confirmSync" class="primary" hidden>确认并同步</button>
-    <button id="toPair" class="primary" hidden>去配对</button>
+    <label id="inboxLabel" hidden><input type="checkbox" id="inbox" form="capture"><span data-i18n="addInbox"></span></label>
+    <button id="save" form="capture" class="primary" hidden data-i18n="collect"></button>
+    <button id="connect" form="pair" class="primary" hidden data-i18n="connect"></button>
+    <a id="details" hidden target="_blank" rel="noopener noreferrer"><span data-i18n="details"></span></a>
+    <a id="toBin" class="primary" hidden target="_blank" rel="noopener noreferrer"><span data-i18n="trash"></span></a>
+    <button id="append" class="primary" hidden data-i18n="append"></button>
+    <button id="viewQueue" hidden data-i18n="viewQueue"></button>
+    <button id="retryPage" class="primary" hidden data-i18n="retrySync"></button>
+    <button id="reviewPair" class="primary" hidden><svg aria-hidden="true"><use href="#Clock"/></svg><span data-i18n="reviewPair"></span></button>
+    <button id="retry" class="primary" hidden data-i18n="retrySync"></button>
+    <button id="confirmSync" class="primary" hidden data-i18n="confirmSync"></button>
+    <button id="toPair" class="primary" hidden data-i18n="goPair"></button>
+  </footer>
+  <footer id="consentActions" hidden>
+    <button id="declineConsent" data-i18n="decline"></button>
+    <button id="acceptConsent" class="primary" data-i18n="agree"></button>
   </footer>
   <dialog id="confirm" aria-labelledby="question" aria-describedby="effect">
-    <div><strong id="question"></strong><button id="dismiss" autofocus aria-label="关闭确认"><svg aria-hidden="true"><use href="#X"/></svg></button></div>
+    <div><strong id="question"></strong><button id="dismiss" autofocus data-aria-label="dismiss"><svg aria-hidden="true"><use href="#X"/></svg></button></div>
     <p id="effect"></p>
-    <footer><button id="keep">取消</button><button class="danger" id="confirmDiscard"></button></footer>
+    <footer><button id="keep" data-i18n="cancel"></button><button class="danger" id="confirmDiscard"></button></footer>
   </dialog>
 </body>
 </html>

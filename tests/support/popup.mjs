@@ -42,7 +42,7 @@ export function popupTools(client) {
     await client.popup()
     const {targetId}=await until(popupTarget,'browser popup')
     ;({sessionId}=await cdp.send('Target.attachToTarget',{targetId,flatten:false}))
-    await until(async()=>{const s=await status();return s!==undefined && !s.includes('正在识别')},'popup ready')
+    await until(()=>evaluate('document.getElementById("skeleton")?.hidden && !document.getElementById("actions").inert'),'popup ready')
   }
   let other
   async function dismiss() {

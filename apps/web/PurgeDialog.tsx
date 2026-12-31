@@ -1,3 +1,5 @@
+import { formatMessage, plural, useLocale } from '../../packages/ui/i18n'
+import { trashCount, trashMessages } from './trashMessages'
 import { Modal } from '../../packages/ui/Modal'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CircleAlert, X } from 'lucide-react'
@@ -7,9 +9,9 @@ import type { RecycleBin, RestoreType } from './deletion'
 import './purge-dialog.css'
 
 const groups = [
-  ['resource','resources','purgedResources','资源'],
-  ['collection','collections','purgedCollections','集合'],
-  ['tag','tags','purgedTags','标签'],
+  ['resource','resources','purgedResources'],
+  ['collection','collections','purgedCollections'],
+  ['tag','tags','purgedTags'],
 ] as const
 type Target = {
   objectType:RestoreType,id:string,version:number,originalId:string,name:string,url?:string,deletedAt:string
@@ -71,16 +73,17 @@ function validResult(result:PurgeResult,plan:Plan) {
 }
 
 type Failure = {message:string,action:'retry'|'refresh'|'reload'}
-const stale:Failure={message:'回收站或保留期限已变化，请刷新后重新选择。',action:'refresh'}
-const unknown:Failure={message:'删除结果尚未核实，请重新加载后核对回收站。',action:'reload'}
-
 export function PurgeDialog({attempt,post,close,done,refresh}:{
   attempt:PurgeAttempt,post:Post,close:()=>void,done:(result:PurgeResult)=>Promise<boolean>,
   refresh:()=>Promise<boolean>
 }) {
+  const locale=useLocale()
+  const t=trashMessages(locale)
+  const stale:Failure={message:t.stalePurge,action:'refresh'}
+  const unknown:Failure={message:t.unknownPurge,action:'reload'}
   const {expected,body}=attempt
   const direct=body.mode==='selected' && body.targetIds.length===1
-  const title=body.mode==='empty' ? '清空回收站' : body.mode==='expired' ? '清理超期项' : '永久删除'
+  const title=body.mode==='empty' ? t.emptyTrash : body.mode==='expired' ? t.clearExpired : t.purge
   const [plan,setPlan]=useState<Plan>()
   const [failure,setFailure]=useState<Failure>()
   const [working,setWorking]=useState(false)
@@ -107,13 +110,14 @@ export function PurgeDialog({attempt,post,close,done,refresh}:{
       const result=await post<PurgeResult>('purge',{...body,confirm:true,preview:preview.preview})
       if (!validResult(result,preview)) {setFailure(unknown);return}
       if (!await done(result))
-        setFailure({message:'已永久删除，列表读取失败。请重新读取。',action:'refresh'})
+        setFailure({message:t.purgeReadFailed,action:'refresh'})
     } catch (error) {
       const status=error instanceof Error && 'status' in error ? error.status : undefined
-      if (status===409 || status===400) setFailure(stale)
-      else if (status===503) setFailure({message:'保护快照验证失败，未执行删除。',action:'retry'})
+      const detail=error instanceof Error && 'hostError' in error && error.hostError ? error.message : undefined
+      if (status===409 || status===400) setFailure(detail ? {...stale,message:detail} : stale)
+      else if (status===503) setFailure({message:detail || t.snapshotFailed,action:'retry'})
       else if (sending) setFailure(unknown)
-      else setFailure({message:'无法核对回收站，请重试。',action:'retry'})
+      else setFailure({message:t.checkTrashFailed,action:'retry'})
     } finally {
       running.current=false
       setWorking(false)
@@ -135,45 +139,45 @@ export function PurgeDialog({attempt,post,close,done,refresh}:{
       setWorking(true)
       try {
         if (await refresh()) close()
-        else setFailure({message:'列表读取失败，请重新加载。',action:'reload'})
+        else setFailure({message:t.reloadList,action:'reload'})
       } finally {running.current=false;setWorking(false)}
       return
     }
     await execute(plan)
   }
   const sending=working && (!!plan || direct || !!failure)
-  const action=working ? '处理中…' : failure?.action==='refresh' ? '重新读取' :
-    failure?.action==='reload' ? '重新加载' : failure ? '重试' : title
+  const action=working ? t.working : failure?.action==='refresh' ? t.readAgain :
+    failure?.action==='reload' ? t.reload : failure ? t.retry : title
   const controls=<div className="restore-controls">
-    <button ref={dismiss} className="plain" disabled={sending} onKeyDown={singleEnter} onClick={close}>{failure?'关闭':'取消'}</button>
+    <button ref={dismiss} className="plain" disabled={sending} onKeyDown={singleEnter} onClick={close}>{failure?t.close:t.cancel}</button>
     <button className="action destructive" disabled={working || (!failure && !plan?.total)}
       onKeyDown={singleEnter} onClick={()=>void act()}>{action}</button>
   </div>
   if (direct) return <div className="purge-status" role={failure?'alert':'status'} onKeyDown={event=>{
     if (event.key==='Escape' && failure && !working && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode!==229) close()
   }}>
-    <span>{failure?.message ?? '正在永久删除…'}</span>
+    <span>{failure?.message ?? t.purging}</span>
     {failure && controls}
   </div>
   return <Modal className="restore-dialog data-confirm purge-dialog" title={title} finalFocus={false} close={sending ? undefined : close}>
     <div className="restore-shell">
-      <header><h2>{title}？</h2>
-        <button className="plain icon" aria-label={'关闭'+title} disabled={sending}
+      <header><h2>{formatMessage(t.confirmTitle,{title})}</h2>
+        <button className="plain icon" aria-label={formatMessage(t.closeTitle,{title})} disabled={sending}
           onKeyDown={singleEnter} onClick={close}><X size={17}/></button></header>
       <div className="restore-body">
-        {body.mode==='expired' && <p>仅清理已在回收站保留满 {body.retentionDays} 天的项目。</p>}
-        {body.mode!=='selected' && <p className="subtle">包括全部类型，不受当前搜索范围影响。</p>}
-        {!plan && !failure && <p role="status">正在核对回收站…</p>}
+        {body.mode==='expired' && <p>{formatMessage(plural(locale,body.retentionDays,t.expiryDay,t.expiryDays),{days:body.retentionDays})}</p>}
+        {body.mode!=='selected' && <p className="subtle">{t.allTypes}</p>}
+        {!plan && !failure && <p role="status">{t.checkingTrash}</p>}
         {plan && (plan.total ? <>
-          <p>将永久删除 {plan.total} 项内容。</p>
-          {groups.map(([kind,list,,label])=>plan[list]>0 && <details key={kind}>
-            <summary>{label}　{plan[list]} 项</summary>
+          <p>{formatMessage(plural(locale,plan.total,t.willDelete,t.willDeleteMany),{count:plan.total})}</p>
+          {groups.map(([kind,list])=>plan[list]>0 && <details key={kind}>
+            <summary>{formatMessage(t.groupTotal,{type:t[list],count:trashCount(locale,plan[list])})}</summary>
             <ul>{plan.targets.filter(item=>item.objectType===kind).map(item=><li key={item.id}>
               {item.name}{item.url && <bdi dir="ltr">{item.url}</bdi>}
             </li>)}</ul>
           </details>)}
-          <p className="purge-warning">无法撤销。</p>
-        </> : <p>没有符合条件的回收站项目。</p>)}
+          <p className="purge-warning">{t.irreversible}</p>
+        </> : <p>{t.noEligible}</p>)}
       </div>
       <footer>
         {failure && <p role="alert" className="restore-message"><CircleAlert size={16}/>{failure.message}</p>}

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { dev, startHost } from '../../tools/host.mjs'
+import { seedLegacyCollections } from '../support/legacy-collections.mjs'
 
 const uuid = () => crypto.randomUUID()
 async function connect(t, id = uuid(), create = true) {
@@ -189,6 +190,58 @@ test('A · 集合名称去零宽空格并按规范化比较，编辑自身可保
   assert.equal(updated.collection.name,'foo a')
   assert.equal(updated.collection.id,collection.id)
   assert.deepEqual((await host.list()).collections,[updated.collection,other])
+})
+
+test('R2-2a · 新建和重命名集合均拦截中英文系统视图名，标签不受限',async t=>{
+  const host = await connect(t)
+  const {collection} = await host.post('organize',create('资料'))
+  for (const name of ['全部资源','收集箱','已固定','最近收藏','回收站',
+    'all resources','INBOX','Ｐｉｎｎｅｄ','Re\u200Bcent','  Trash  ']) {
+    for (const command of [create(name),rename(collection,name)]) {
+      assert.deepEqual(await host.post('organize',command,409),{state:'duplicate'},name)
+      await host.post('check-organize',command,404)
+    }
+  }
+  await host.post('organize',{op:uuid(),kind:'create-tag',name:'Inbox'})
+  assert.deepEqual((await host.list()).collections,[collection])
+})
+
+test('R2-2a · 旧同名集合保留身份、回执和归属，允许改图色或改成非保留名',async t=>{
+  const seed = await connect(t)
+  await seed.stop()
+  const receipts = seedLegacyCollections(seed.id,['Inbox','Recent','最近收藏','回收站','Pinned','Trash','All Resources'])
+  const host = await connect(t,seed.id,false)
+  const prior = receipts.map(r=>r.collection)
+  assert.deepEqual((await host.list()).collections,prior)
+  for (const receipt of receipts) assert.deepEqual(await host.post('organize',receipt.command),receipt)
+  const item = await save(host)
+  const added = await membership(host,'add',item,prior[0])
+  const {id} = await host.post('snapshots/create')
+  const {zipBase64} = await host.post('backup/export')
+  assert.ok((await host.post('snapshots/preview',{id})).preview)
+  assert.ok((await host.post('backup/preview',{zipBase64})).preview)
+  const html = '<H3>Inbox</H3><DL><A HREF="https://folder.example/">书签</A></DL>'
+  assert.deepEqual((await host.post('import-bookmarks/preview',{html})).folders,[{name:'Inbox（导入）',reuse:false}])
+  assert.deepEqual(await host.post('organize',rename(prior[0],'INBOX'),409),{state:'duplicate'})
+  const styled = await host.post('organize',rename(prior[0],prior[0].name))
+  assert.deepEqual(styled.collection,{...prior[0],icon:'Star',color:'rose',version:2})
+  const changed = await host.post('organize',rename(styled.collection,'我的资料'))
+  assert.deepEqual(changed.collection,{...styled.collection,name:'我的资料',version:3})
+  assert.deepEqual(await host.post('organize',rename(changed.collection,'Inbox'),409),{state:'duplicate'})
+  await host.stop()
+  const next = await connect(t,seed.id,false)
+  const state = await next.list()
+  assert.deepEqual(state.collections,[changed.collection,...prior.slice(1)])
+  assert.deepEqual(state.memberships,added.changes)
+  for (const receipt of [receipts[0],styled,changed])
+    assert.deepEqual(await next.post('check-organize',receipt.command),receipt)
+})
+
+test('R2-2a · 旧库仍拒绝原有保留名的非法创建回执',async t=>{
+  const seed = await connect(t)
+  await seed.stop()
+  seedLegacyCollections(seed.id,['收集箱'])
+  await assert.rejects(connect(t,seed.id,false),/本机服务未能启动/)
 })
 
 test('R1 · C1 新增图标可用于创建集合，重启后仍保留标识',async t=>{

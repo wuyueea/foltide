@@ -2,29 +2,32 @@ import { Modal } from '../../packages/ui/Modal'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Archive, ArrowUpDown, ChevronDown, ChevronRight, Clock, Files, RefreshCw, Trash2, X } from 'lucide-react'
 import { singleEnter } from '../../packages/ui/activation'
+import { coreTerms, formatMessage, plural, useLocale } from '../../packages/ui/i18n'
+import { dataMessages } from './dataMessages'
+import { hostError } from './hostMessages'
 
 type Snapshot = {id:string,reason:string,createdAt:string,sizeBytes:number}
-type Counts = {resources:number,collections:number,tags:number,recycleBin:number}
-const changeGroups = [['removed','移除'],['reverted','回退'],['restored','恢复']] as const
+export type Counts = {resources:number,collections:number,tags:number,recycleBin:number}
+const changeGroups = ['removed','reverted','restored'] as const
 type Backup = {preview:string,counts:Counts,currentCounts:Counts,includePreferences:boolean,createdAt:string,
-  changes:Record<typeof changeGroups[number][0],string[]>}
+  changes:Record<typeof changeGroups[number],string[]>}
 
-function checkedBackup(plan:Backup) {
+function checkedBackup(plan:Backup,invalidPlan:string) {
   const validCounts = (counts:Counts)=>counts && [counts.resources,counts.collections,counts.tags,counts.recycleBin]
     .every(n=>Number.isSafeInteger(n) && n>=0)
   const changes = plan?.changes
   if (!changes || !validCounts(plan.currentCounts) || !validCounts(plan.counts) ||
       typeof plan.preview!=='string' || !plan.preview.trim() || typeof plan.includePreferences!=='boolean' ||
-      !Number.isFinite(Date.parse(plan.createdAt)) || !changeGroups.every(([key])=>Array.isArray(changes[key]) &&
+      !Number.isFinite(Date.parse(plan.createdAt)) || !changeGroups.every(key=>Array.isArray(changes[key]) &&
         changes[key].every(name=>typeof name==='string' && name.trim())) ||
       plan.currentCounts.resources-changes.removed.length !== plan.counts.resources-changes.restored.length ||
       changes.reverted.length+changes.removed.length > plan.currentCounts.resources) {
-    throw Error('无法核实整库恢复的变动清单，请重新预览。')
+    throw Error(invalidPlan)
   }
   return plan
 }
 type Export = {filename:string,bytes:number,sha256:string,zipBase64:string}
-type Bookmark = {title:string,url:string,reason?:string}
+type Bookmark = {title:string,url:string,reason?:string,reasonCode?:string}
 type ImportPlan = {preview:string,newItems:Bookmark[],duplicates:Bookmark[],invalid:Bookmark[],inRecycleBin:Bookmark[],
   folders:{name:string,reuse:boolean}[]}
 type ImportResult = {imported:number,createdCollections:number,duplicates:number,invalid:number,inRecycleBin:number}
@@ -35,14 +38,13 @@ export type PurgeResult = {preview:string,total:number,resources:number,collecti
 export type Post = <T>(path:string,body?:object)=>Promise<T>
 export type DataActions = {post:Post,refresh:()=>Promise<boolean>,blocked:boolean}
 
-const reasons:Record<string,string> = {manual:'手动创建','pre-import':'导入前','pre-restore':'整库恢复前','pre-purge':'永久删除前'}
-const time = (date:string)=>new Date(date).toLocaleString()
-const problem = (error:unknown)=>error instanceof Error ? error.message : '操作失败，请重新核对。'
+const problem = (error:unknown,fallback:string)=>error instanceof Error && error.message || fallback
 
-export function Confirm({title,children,action,run,close,disabled=false,danger=false,recheck}:{
+export function Confirm({title,children,action,run,close,disabled=false,danger=false,recheck,focusCancel,finalFocus}:{
   title:string,children:ReactNode,action:string,run:()=>Promise<void>,close:()=>void,disabled?:boolean,danger?:boolean,
-  recheck?:()=>Promise<void>
+  recheck?:()=>Promise<void>,focusCancel?:boolean,finalFocus?:HTMLElement
 }) {
+  const m = dataMessages(useLocale())
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
   const [failure,setFailure] = useState<'stale'|'protection'|'unknown'>()
@@ -60,28 +62,28 @@ export function Confirm({title,children,action,run,close,disabled=false,danger=f
       const stale = recheck && (status===409 || failure==='stale')
       const protection = recheck && status===503
       setFailure(stale?'stale':protection?'protection':'unknown')
-      setError(problem(e))
+      setError(problem(e,m.failed))
       setBusy(false)
     }
   }
-  const label = failure==='stale'?'重新预览':failure==='protection'?(danger?'重试恢复':'重试导入'):action
-  return <Modal className="settings-dialog data-confirm" title={title} close={busy ? undefined : close}>
-    <header><h2>{title}</h2><button className="plain icon" aria-label="关闭" disabled={busy}
+  const label = failure==='stale'?m.previewAgain:failure==='protection'?(danger?m.retryRestore:m.retryImport):action
+  return <Modal className="settings-dialog data-confirm" title={title} close={busy ? undefined : close} finalFocus={finalFocus}>
+    <header><h2>{title}</h2><button className="plain icon" aria-label={m.close} disabled={busy}
       onKeyDown={singleEnter} onClick={close}><X/></button></header>
     <div className="settings-body">
       <fieldset disabled={busy || failure==='unknown'}>{children}</fieldset>
     </div>
     {error && <p role="alert">{error}</p>}
     <footer>
-      <button className="plain" disabled={busy} onKeyDown={singleEnter} onClick={close}>取消</button>
+      <button className="plain" data-initial={focusCancel} disabled={busy} onKeyDown={singleEnter} onClick={close}>{m.cancel}</button>
       <button className={'action'+(danger?' destructive':'')} disabled={disabled || busy || failure==='unknown'}
-        onKeyDown={singleEnter} onClick={submit}>{busy?'正在处理…':label}</button>
+        onKeyDown={singleEnter} onClick={submit}>{busy?m.processing:label}</button>
     </footer>
   </Modal>
 }
 
-async function encoded(file:File) {
-  if (file.size>12*1024*1024) throw Error('ZIP 文件过大，请选择小于 12 MiB 的备份。')
+async function encoded(file:File,tooLarge:string) {
+  if (file.size>12*1024*1024) throw Error(tooLarge)
   const bytes = new Uint8Array(await file.arrayBuffer())
   let binary = ''
   for (let i=0;i<bytes.length;i+=32768) binary+=String.fromCharCode(...bytes.subarray(i,i+32768))
@@ -89,12 +91,28 @@ async function encoded(file:File) {
 }
 
 type Preview = {kind:'html',name:string,html:string,plan:ImportPlan} | {kind:'zip',name:string,zipBase64:string,plan:Backup}
-  | {kind:'snapshot',item:Snapshot,plan:Backup} | {kind:'retention',days:string,total:number}
+  | {kind:'snapshot',item:Snapshot,plan:Backup,trigger:HTMLButtonElement} | {kind:'retention',days:string,total:number}
 
 export function DataManagement({actions,stats,retention,save,saving,setWorking}:{
-  stats:Record<string,number>,setWorking:(value:boolean)=>void,
+  stats:Counts,setWorking:(value:boolean)=>void,
   actions:DataActions,retention:string,save:(value:string)=>void,saving:boolean
 }) {
+  const locale = useLocale()
+  const m = dataMessages(locale)
+  const terms = coreTerms[locale]
+  const scopes = {resources:m.resources,collections:terms.collections,tags:terms.tags,recycleBin:terms.trash}
+  const reasons:Record<string,string> = {
+    manual:m.manual,'pre-import':m.beforeImport,'pre-restore':m.beforeRestore,'pre-purge':m.beforePurge,'pre-mcp':m.beforeMcp,
+  }
+  const reason = (key:string)=>Object.hasOwn(reasons,key) ? reasons[key] : m.unknownReason
+  const time = (date:string)=>new Date(date).toLocaleString(locale)
+  const quantity = (count:number,single:string,many:string)=>formatMessage(plural(locale,count,single,many),{count})
+  const itemCount = (count:number)=>quantity(count,m.item,m.items)
+  const dayCount = (count:number)=>quantity(count,m.day,m.days)
+  function bookmarkReason({reason,reasonCode}:Bookmark) {
+    const fallback = typeof reason==='string' && reason.trim() && reason.trim()!==reasonCode ? reason : m.unknownReason
+    return hostError(locale,reasonCode,fallback)
+  }
   const {post,blocked} = actions
   const [showSnapshots,setShowSnapshots] = useState(false)
   const [snapshots,setSnapshots] = useState<Snapshot[]>([])
@@ -116,34 +134,34 @@ export function DataManagement({actions,stats,retention,save,saving,setWorking}:
     if (!showSnapshots) return
     let live=true
     setListError('')
-    post<Snapshot[]>('snapshots').then(items=>{if (live) setSnapshots(items)},e=>{if (live) setListError(problem(e))})
+    post<Snapshot[]>('snapshots').then(items=>{if (live) setSnapshots(items)},e=>{if (live) setListError(problem(e,m.failed))})
     return ()=>{live=false}
-  },[post,sequence,showSnapshots])
+  },[post,sequence,showSnapshots,m.failed])
   async function execute(work:()=>Promise<void>) {
     setBusy(true); setWorking(true); setError(''); setReport('')
-    try { await work() } catch (e) { setError(problem(e)) } finally { setBusy(false); setWorking(false) }
+    try { await work() } catch (e) { setError(problem(e,m.failed)) } finally { setBusy(false); setWorking(false) }
   }
   async function htmlPreview(file:File) {
-    if (file.size>16*1024*1024) throw Error('书签文件超过 16 MiB。')
+    if (file.size>16*1024*1024) throw Error(m.largeHtml)
     const html = await file.text()
     const plan = await post<ImportPlan>('import-bookmarks/preview',{html})
     setFolders(plan.folders.map(x=>x.name))
     setPreview({kind:'html',name:file.name,html,plan})
   }
   async function zipPreview(file:File) {
-    const zipBase64 = await encoded(file)
-    const plan = checkedBackup(await post<Backup>('backup/preview',{zipBase64}))
+    const zipBase64 = await encoded(file,m.largeZip)
+    const plan = checkedBackup(await post<Backup>('backup/preview',{zipBase64}),m.invalidPlan)
     setRestore(false)
     setPreview({kind:'zip',name:file.name,zipBase64,plan})
   }
-  async function snapshotPreview(item:Snapshot) {
-    const plan = checkedBackup(await post<Backup>('snapshots/preview',{id:item.id}))
-    setPreview({kind:'snapshot',item,plan})
+  async function snapshotPreview(item:Snapshot,trigger:HTMLButtonElement) {
+    const plan = checkedBackup(await post<Backup>('snapshots/preview',{id:item.id}),m.invalidPlan)
+    setPreview({kind:'snapshot',item,plan,trigger})
   }
   async function recheck() {
-    if (preview?.kind==='snapshot') return snapshotPreview(preview.item)
+    if (preview?.kind==='snapshot') return snapshotPreview(preview.item,preview.trigger)
     if (preview?.kind==='zip') {
-      const plan = checkedBackup(await post<Backup>('backup/preview',{zipBase64:preview.zipBase64}))
+      const plan = checkedBackup(await post<Backup>('backup/preview',{zipBase64:preview.zipBase64}),m.invalidPlan)
       setPreview({...preview,plan})
     }
     if (preview?.kind==='html') {
@@ -159,7 +177,9 @@ export function DataManagement({actions,stats,retention,save,saving,setWorking}:
     const link = document.createElement('a')
     link.download=backup.filename; link.href=url; link.click()
     window.setTimeout(()=>URL.revokeObjectURL(url),30000)
-    setReport(`已请求下载 ${backup.filename} · ${backup.bytes} 字节 · SHA-256 ${backup.sha256}`)
+    setReport(formatMessage(m.download,{
+      filename:backup.filename,size:quantity(backup.bytes,m.byte,m.bytes),hash:backup.sha256,
+    }))
   }
   async function changeRetention() {
     if (days!=='forever' && (retention==='forever' || Number(days)<Number(retention))) {
@@ -170,125 +190,141 @@ export function DataManagement({actions,stats,retention,save,saving,setWorking}:
   const invalid = days!=='forever' && (!/^[1-9]\d{0,3}$/.test(days) || Number(days)>3650)
   return <div className="data-management">
     <fieldset disabled={busy || saving}>
-      <dl className="library-counts" aria-label="当前库统计">
-        {Object.entries(stats).map(([label,count])=><div key={label}><dt>{label==='活跃资源'?'资源':label}</dt><dd>{count}</dd></div>)}
+      <dl className="library-counts" aria-label={m.stats}>
+        {(Object.keys(scopes) as (keyof Counts)[]).map(key=>
+          <div key={key}><dt>{scopes[key]}</dt><dd>{stats[key]}</dd></div>)}
       </dl>
       <div className="data-row backup-card">
-        <Archive/><h2>独立备份</h2>
+        <Archive/><h2>{m.backup}</h2>
         <div className="data-controls">
-          <label><input type="checkbox" checked={include} onChange={e=>setInclude(e.target.checked)}/>包含偏好设置</label>
-          <button className="action" title="下载包含资源、组织关系、回收站和操作历史的 ZIP，请妥善保管"
-            onKeyDown={singleEnter} onClick={()=>execute(download)}>创建备份</button>
+          <label><input type="checkbox" checked={include} onChange={e=>setInclude(e.target.checked)}/>{m.include}</label>
+          <button className="action" title={m.backupInfo}
+            onKeyDown={singleEnter} onClick={()=>execute(download)}>{m.createBackup}</button>
         </div>
       </div>
       <div className="data-row">
-        <Clock/><div><h2>自动备份</h2><p>当前版本仅支持手动备份</p></div>
-        <span>未开启</span>
+        <Clock/><div><h2>{m.autoBackup}</h2><p>{m.manualOnly}</p></div>
+        <span>{m.off}</span>
       </div>
       <div className="data-row">
-        <Files/><div><h2>本地快照</h2><p>保存在本机，用于快速回退</p></div>
+        <Files/><div><h2>{m.snapshots}</h2><p>{m.local}</p></div>
         <button className="plain" aria-expanded={showSnapshots} onKeyDown={singleEnter} onClick={()=>setShowSnapshots(!showSnapshots)}>
-          {showSnapshots ? <>收起快照<ChevronDown/></> : <>查看快照<ChevronRight/></>}
+          {showSnapshots ? <>{m.hideSnapshots}<ChevronDown/></> : <>{m.viewSnapshots}<ChevronRight/></>}
         </button>
       </div>
       {showSnapshots && <div className="snapshot-drawer">
-        <p>快照只保留资源库，整库恢复不会改动当前偏好。</p>
+        <p>{m.snapshotInfo}</p>
         <button className="plain" onKeyDown={singleEnter} onClick={()=>execute(async()=>{
-          await post('snapshots/create'); setSequence(s=>s+1); setReport('已创建并验证本地快照。')
-        })}>立即创建快照</button>
+          await post('snapshots/create'); setSequence(s=>s+1); setReport(m.snapshotCreated)
+        })}>{m.createSnapshot}</button>
         {listError ? <p role="alert">{listError}</p> : <ul>{snapshots.map(item=><li key={item.id}>
-          <span>{time(item.createdAt)} · {reasons[item.reason]} · {Math.ceil(item.sizeBytes/1024)} KiB</span>
-          <button className="plain" disabled={blocked} onKeyDown={singleEnter} onClick={()=>execute(()=>snapshotPreview(item))}>恢复快照…</button>
+          <span>{time(item.createdAt)} · {reason(item.reason)} · {Math.ceil(item.sizeBytes/1024)} KiB</span>
+          <button className="plain" disabled={blocked} onKeyDown={singleEnter} onClick={event=>{
+            // The busy fieldset loses focus while fetching the preview.
+            const trigger = event.currentTarget
+            void execute(()=>snapshotPreview(item,trigger))
+          }}>{m.restoreSnapshot}</button>
         </li>)}</ul>}
       </div>}
       <div className="data-row">
-        <RefreshCw/><div><h2>从备份恢复</h2><p>替换当前资源库，恢复前可核对差异</p></div>
-        <input hidden ref={zipInput} type="file" accept=".zip" aria-label="ZIP 备份文件"
+        <RefreshCw/><div><h2>{m.restoreBackup}</h2><p>{m.replaceInfo}</p></div>
+        <input hidden ref={zipInput} type="file" accept=".zip" aria-label={m.zipFile}
           onChange={event=>{const file=event.target.files?.[0]; event.target.value=''; if (file) void execute(()=>zipPreview(file))}}/>
-        <button className="plain" disabled={blocked} onKeyDown={singleEnter} onClick={()=>zipInput.current?.click()}>选择备份<ChevronRight/></button>
+        <button className="plain" disabled={blocked} onKeyDown={singleEnter} onClick={()=>zipInput.current?.click()}>{m.chooseBackup}<ChevronRight/></button>
       </div>
       <div className="data-row">
-        <ArrowUpDown/><h2>浏览器书签</h2>
-        <input hidden ref={htmlInput} type="file" accept=".html,.htm" aria-label="书签 HTML 文件"
+        <ArrowUpDown/><h2>{m.bookmarks}</h2>
+        <input hidden ref={htmlInput} type="file" accept=".html,.htm" aria-label={m.htmlFile}
           onChange={event=>{const file=event.target.files?.[0]; event.target.value=''; if (file) void execute(()=>htmlPreview(file))}}/>
-        <button className="plain outlined" disabled={blocked} onKeyDown={singleEnter} onClick={()=>htmlInput.current?.click()}>导入浏览器书签</button>
+        <button className="plain outlined" disabled={blocked} onKeyDown={singleEnter} onClick={()=>htmlInput.current?.click()}>{m.importBookmarks}</button>
       </div>
       <div className="data-row">
-        <Trash2/><h2>回收站保留时间</h2>
+        <Trash2/><h2>{m.retention}</h2>
         <div className="data-controls">
-          <select aria-label="回收站保留期限" value={custom?'custom':days} onChange={e=>{
+          <select aria-label={m.retentionPeriod} value={custom?'custom':days} onChange={e=>{
             setCustom(e.target.value==='custom'); setDays(e.target.value==='custom'?'':e.target.value)
           }}>
-            <option value="7">7 天</option><option value="30">30 天</option><option value="90">90 天</option>
-            <option value="custom">自定义天数</option><option value="forever">长期保留</option>
+            {[7,30,90].map(value=><option key={value} value={value}>{dayCount(value)}</option>)}
+            <option value="custom">{m.custom}</option><option value="forever">{m.forever}</option>
           </select>
-          {custom && <input type="number" min={1} max={3650} placeholder="1–3650" aria-label="自定义天数" value={days}
+          {custom && <input type="number" min={1} max={3650} placeholder="1–3650" aria-label={m.custom} value={days}
             aria-invalid={invalid} aria-describedby={invalid?'retention-days-error':undefined}
             onChange={e=>setDays(e.target.value)}/>}
-          {days!==retention && <button className="plain outlined" disabled={invalid} onClick={()=>execute(changeRetention)}>保存期限</button>}
+          {days!==retention && <button className="plain outlined" disabled={invalid} onClick={()=>execute(changeRetention)}>{m.savePeriod}</button>}
         </div>
       </div>
-      {invalid && <p id="retention-days-error" role="alert">请输入 1 到 3650 之间的整数。</p>}
-      <p className="subtle">超期只做标记，如需清理请前往回收站。</p>
+      {invalid && <p id="retention-days-error" role="alert">{m.invalidDays}</p>}
+      <p className="subtle">{m.expiredHint}</p>
     </fieldset>
-    {blocked && <p>请先处理未完成的修改或提交，再导入或恢复。</p>}
-    {error ? <p role="alert">{error}</p> : <p role="status">{busy?'正在处理…':report}</p>}
-    {preview?.kind==='html' && <Confirm title="导入浏览器书签" action={'导入 '+preview.plan.newItems.length+' 项'}
+    {blocked && <p>{m.blocked}</p>}
+    {error ? <p role="alert">{error}</p> : <p role="status">{busy?m.processing:report}</p>}
+    {preview?.kind==='html' && <Confirm title={m.importBookmarks} action={formatMessage(m.importAction,{items:itemCount(preview.plan.newItems.length)})}
       close={close} recheck={recheck} disabled={blocked || !preview.plan.newItems.length}
       run={async()=>{
         const result = await post<ImportResult>('import-bookmarks/apply',{html:preview.html,preview:preview.plan.preview,
           mapFolders:folders.length>0,selectedFolders:folders})
         const refreshed = await actions.refresh()
-        setReport(`已导入 ${result.imported} 项，新建 ${result.createdCollections} 个集合。跳过重复 ${result.duplicates} 项、回收站同址 ${result.inRecycleBin} 项、无效 ${result.invalid} 项。`+
-          (refreshed?'':'列表读取失败，请刷新页面。'))
+        setReport(formatMessage(m.imported,{
+          items:itemCount(result.imported),collections:quantity(result.createdCollections,m.collection,m.collections),
+          duplicates:result.duplicates,trash:result.inRecycleBin,invalid:result.invalid,
+        }) + (refreshed?'':m.refreshFailed))
         setSequence(s=>s+1); close()
       }}>
       <p>{preview.name}</p>
-      <p>新增 {preview.plan.newItems.length} · 重复 {preview.plan.duplicates.length} · 回收站同址 {preview.plan.inRecycleBin.length} · 无效 {preview.plan.invalid.length}</p>
-      <p>将先创建快照。已有内容不会覆盖，回收站同址资源不会恢复。</p>
-      {!!preview.plan.folders.length && <><h3>将勾选的文件夹映射为集合</h3>
-        <p>只为新增书签建立归属。同名文件夹合并，未勾选的书签仍会导入。</p>
+      <p>{formatMessage(m.importCounts,{
+        added:preview.plan.newItems.length,duplicates:preview.plan.duplicates.length,
+        trash:preview.plan.inRecycleBin.length,invalid:preview.plan.invalid.length,
+      })}</p>
+      <p>{m.importHint}</p>
+      {!!preview.plan.folders.length && <><h3>{m.mapFolders}</h3>
+        <p>{m.folderHint}</p>
         {preview.plan.folders.map(folder=><label key={folder.name}>
           <input type="checkbox" checked={folders.includes(folder.name)} onChange={e=>setFolders(e.target.checked?
-            [...folders,folder.name]:folders.filter(x=>x!==folder.name))}/>{folder.name} · {folder.reuse?'复用':'新建'}
+            [...folders,folder.name]:folders.filter(x=>x!==folder.name))}/>{folder.name} · {folder.reuse?m.reuse:m.create}
         </label>)}</>}
-      {([['新增',preview.plan.newItems],['重复',preview.plan.duplicates],['回收站同址',preview.plan.inRecycleBin],['无效',preview.plan.invalid]] as const)
-        .map(([name,items])=>items.length>0 && <details key={name}><summary>{name}摘要（前 {Math.min(items.length,10)} 项）</summary>
-          <ul>{items.slice(0,10).map((item,i)=><li key={i}>{item.title} · {item.url} {item.reason}</li>)}</ul>
-        </details>)}
+      {(['newItems','duplicates','inRecycleBin','invalid'] as const).map(key=>{
+        const items = preview.plan[key]
+        return items.length>0 && <details key={key}>
+          <summary>{formatMessage(m.summary,{group:m[key],items:itemCount(Math.min(items.length,10))})}</summary>
+          <ul>{items.slice(0,10).map((item,i)=><li key={i}>
+            {item.title} · {item.url} {key!=='newItems' && bookmarkReason(item)}
+          </li>)}</ul>
+        </details>
+      })}
     </Confirm>}
-    {preview && (preview.kind==='zip' || preview.kind==='snapshot') && <Confirm title="整库恢复" action="替换并恢复"
-      close={close} danger disabled={blocked || !preview.plan.preview} recheck={recheck}
+    {preview && (preview.kind==='zip' || preview.kind==='snapshot') && <Confirm title={m.restoreLibrary} action={m.replace}
+      close={close} danger focusCancel finalFocus={preview.kind==='snapshot' ? preview.trigger : undefined}
+      disabled={blocked || !preview.plan.preview} recheck={recheck}
       run={async()=>{
         const result = preview.kind==='zip'
           ? await post<{restored:boolean}>('backup/restore',{zipBase64:preview.zipBase64,restorePreferences:restore,preview:preview.plan.preview})
           : await post<{restored:boolean}>('snapshots/restore',{id:preview.item.id,preview:preview.plan.preview})
-        if (result?.restored!==true) throw Error('未能核实恢复结果，请刷新页面后核对。')
+        if (result?.restored!==true) throw Error(m.unverified)
         window.location.reload()
       }}>
-      <p>{preview.kind==='snapshot'?reasons[preview.item.reason]+'快照':preview.name} · {time(preview.plan.createdAt)}</p>
-      <table aria-label="整库恢复前后数量">
-        <thead><tr><th>范围</th><th>资源</th><th>集合</th><th>标签</th><th>回收站</th></tr></thead>
-        <tbody>{([['当前',preview.plan.currentCounts],['恢复后',preview.plan.counts]] as const).map(([label,count])=>
-          <tr key={label}><th scope="row">{label}</th><td>{count.resources}</td><td>{count.collections}</td>
+      <p>{preview.kind==='snapshot'?formatMessage(m.snapshot,{reason:reason(preview.item.reason)}):preview.name} · {time(preview.plan.createdAt)}</p>
+      <table aria-label={m.restoreCounts}>
+        <thead><tr><th>{m.scope}</th><th>{scopes.resources}</th><th>{scopes.collections}</th><th>{scopes.tags}</th><th>{scopes.recycleBin}</th></tr></thead>
+        <tbody>{([['current',preview.plan.currentCounts],['after',preview.plan.counts]] as const).map(([label,count])=>
+          <tr key={label}><th scope="row">{m[label]}</th><td>{count.resources}</td><td>{count.collections}</td>
             <td>{count.tags}</td><td>{count.recycleBin}</td></tr>)}</tbody>
       </table>
-      {changeGroups.map(([key,label])=>{
+      {changeGroups.map(key=>{
         const names = preview.plan.changes[key]
         return names.length>0 && <details className="restore-changes" key={key}>
-          <summary>{label} {names.length} 项资源</summary>
+          <summary>{m[key]} {quantity(names.length,m.resource,m.resourcePlural)}</summary>
           <ul>{names.map((name,i)=><li key={i}><bdi>{name}</bdi></li>)}</ul>
         </details>
       })}
       {preview.kind==='zip' && preview.plan.includePreferences ? <label>
-        <input type="checkbox" checked={restore} onChange={e=>setRestore(e.target.checked)}/>同时恢复偏好设置
-      </label> : <p>不含偏好设置，保留本机偏好。</p>}
-      {preview.kind==='zip' && preview.plan.includePreferences && <p>{restore?'保留本机登录启动选择，其他备份偏好将覆盖当前设置。':'仅恢复资源库和回收站，保留本机偏好。'}</p>}
-      <p>将先验证本地保护快照，再替换当前资源库和回收站。备份中没有的内容将移除，后续修改将回退，无法撤销。</p>
+        <input type="checkbox" checked={restore} onChange={e=>setRestore(e.target.checked)}/>{m.restorePreferences}
+      </label> : <p>{m.noPreferences}</p>}
+      {preview.kind==='zip' && preview.plan.includePreferences && <p>{restore?m.overwritePreferences:m.keepPreferences}</p>}
+      <p>{m.restoreWarning}</p>
     </Confirm>}
-    {preview?.kind==='retention' && <Confirm title="缩短保留期限" action="确认缩短期限" close={close}
+    {preview?.kind==='retention' && <Confirm title={m.shorten} action={m.confirmShorten} close={close}
       run={async()=>{save(preview.days); close()}}>
-      <p>改为 {preview.days} 天后，当前回收站有 {preview.total} 项超期。保存期限不会删除任何项目。</p>
+      <p>{formatMessage(m.shortenInfo,{days:dayCount(Number(preview.days)),items:itemCount(preview.total)})}</p>
     </Confirm>}
   </div>
 }

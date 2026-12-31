@@ -48,7 +48,7 @@ var root = Path.Combine(Environment.CurrentDirectory,"one");
 const string url = "https://lake.example.org/private?q=书#节";
 var request = new SiteIconRequest(url);
 var destination = IPAddress.Parse("93.184.216.34");
-var clear = RasterSamples.TransparentPng(64,64);
+var clear = RasterSamples.TransparentPng(128,128);
 var clearIco = RasterSamples.Ico(RasterSamples.TransparentPng(16,16),clear);
 await VerifyDiscovery();
 var dns = new List<string>();
@@ -100,6 +100,16 @@ var png = preview.GetProperty("dataUrl").GetString()!;
 Check(png.StartsWith("data:image/png;base64,iVBOR") && Cached(icons)==png &&
     Cached(new SiteIcons(root,download,clock),url+"x")==png && Cached(icons,url.Replace("https","http"))==null &&
     Cached(new SiteIcons(root+"2",download,clock))==null && dns.Count==2,"cache scope and restart");
+
+// Reading an old padded icon must neither reframe it in memory nor rewrite it on disk.
+var cachedFile = Directory.GetFiles(Path.Combine(root,"site-icons")).Single();
+var original = File.ReadAllBytes(cachedFile);
+var legacy = RasterSamples.Padded();
+File.WriteAllBytes(cachedFile,legacy);
+var readBack = Convert.FromBase64String(Cached(icons)!.Split(',')[1]);
+Check(ReadInt32BigEndian(readBack.AsSpan(16))==100 && File.ReadAllBytes(cachedFile).SequenceEqual(legacy) &&
+    dns.Count==2,"historical icon unchanged");
+File.WriteAllBytes(cachedFile,original);
 
 var old = await NewTicket();
 var latest = await NewTicket();
@@ -224,8 +234,24 @@ async Task VerifyDiscovery()
         Check(ReadInt32BigEndian(result.AsSpan(16))==size && ReadInt32BigEndian(result.AsSpan(20))==size,
             $"expected {size}x{size} from {sent.Last()}");
     }
-    await Expect(64,(favicon,Image(clear)));
-    await Expect(64,(favicon,Image(clearIco)));
+    await Expect(128,(favicon,Image(clear)));
+    await Expect(128,(favicon,Image(clearIco)));
+    static HttpResponseMessage Dib(int size) => Image(RasterSamples.Ico(RasterSamples.BlackDib(size,24)));
+    await Expect(128,(favicon,Dib(64)),(home,Html("""
+        <head><link rel=icon sizes=513x513 href=/too-big><link rel=icon sizes=180x180 href=/other>
+        <link rel=icon sizes=512x512 href=/hd></head>
+        """)),(origin+"/hd",Icon(512)));
+    await Expect(180,(favicon,Icon(64)),(home,Html("<head>"+linked+"</head>")),(origin+"/linked.png",Icon(180)));
+    await Expect(128,(favicon,Dib(160)),(home,Html("<head>"+linked+"</head>")),(origin+"/linked.png",Icon(128)));
+    await Expect(128,(favicon,Dib(128)),(home,Html("<head>"+linked+"</head>")),
+        (origin+"/linked.png",Icon(96)),(apple,Missing()));
+    await Expect(64,(favicon,Dib(96)),(home,Html("<head>"+linked+"</head>")),
+        (origin+"/linked.png",Image(RasterSamples.Ico(RasterSamples.TransparentPng(64,64)))),(apple,Dib(112)));
+    await Expect(64,(favicon,Image(RasterSamples.TransparentPng(256,32))),(home,Missing()),(apple,Dib(64)));
+    await Expect(32,(favicon,Dib(48)),(home,Html("<head><link rel=icon sizes=32x32 href=/small.png></head>")),
+        (apple,Missing()),(origin+"/small.png",Icon(32)));
+    await Expect(96,(favicon,Image(RasterSamples.TransparentPng(144,64))),(home,Missing()),(apple,Icon(96)));
+    await Expect(36,(favicon,Image(RasterSamples.Padded())),(home,Missing()),(apple,Missing()));
     // Match the IDN identity used for DNS and the origin cache, without folding path or query case.
     var idn = new Uri("https://bücher.example.org/");
     var unique = SiteIconHead.Candidates(idn,"""
@@ -234,7 +260,7 @@ async Task VerifyDiscovery()
         <link rel=icon sizes=144x144 href="https://xn--bcher-kva.example.org/Hero?q=A#ignored">
         <link rel=icon sizes=128x128 href="/Hero?q=a">
         <link rel=icon sizes=96x96 href="/hero?q=a">
-        <link rel=apple-touch-icon sizes=512x512 href="https://xn--bcher-kva.example.org/apple-touch-icon.png"></head>
+        <link rel=apple-touch-icon sizes=513x512 href="https://xn--bcher-kva.example.org/apple-touch-icon.png"></head>
         """,new Uri(idn,"/favicon.ico"));
     Check(unique.Select(c=>c.Uri.PathAndQuery).SequenceEqual(["/Hero?q=A","/Hero?q=a","/hero?q=a"]),
         "canonical IDN paths and queries");
@@ -242,7 +268,7 @@ async Task VerifyDiscovery()
         (home,Html($"<head><link rel=\"icon\" sizes=\"144x144\" href=\"{cdn}\"></head>")),(cdn,Icon(144)));
     await Expect(180,(favicon,Image(RasterSamples.TransparentPng(128,32))),(home,Html("""
         <head>
-        <link rel="icon" sizes="512x512" href="/huge.png">
+        <link rel="icon" sizes="512x513" href="/huge.png">
         <link rel="icon" sizes="256x256" href="/vector.SVG?x=1">
         <link rel="icon" type="image/svg+xml" sizes="256x256" href="/vector">
         <link rel=mask-icon sizes=256x256 href=/mask>
@@ -277,7 +303,7 @@ async Task VerifyDiscovery()
     await Expect(96,(favicon,Missing()),(home,Redirect("https://cdn.example.org/folder/index.html")),
         ("https://cdn.example.org/folder/index.html",Html("""
             <head><base href=http://unsafe.example.org/><link rel=icon sizes=96x96 href=tile.png></head>
-            """)),("https://cdn.example.org/folder/tile.png",Icon(96)));
+            """)),("https://cdn.example.org/folder/tile.png",Icon(96)),("https://cdn.example.org/apple-touch-icon.png",Missing()));
     foreach (var target in new[] {"http://bad.example.org/x","https://bad.example.org:8443/x","https://private.example.org/x"})
     {
         await Expect(64,(favicon,Missing()),(home,Redirect(target)),(apple,Icon(64)));
@@ -303,7 +329,7 @@ async Task VerifyDiscovery()
     await Expect(16,(favicon,Image(small)),(home,Html("<head><link rel=icon sizes=16x16 href=/tiny></head>")),
         (apple,Missing()));
     // The implicit fallback must not erase explicit size or type information.
-    foreach (var attributes in new[] {"sizes=16x16","sizes=512x512","type=image/svg+xml"})
+    foreach (var attributes in new[] {"sizes=16x16","sizes=513x513","type=image/svg+xml"})
         await Expect(16,(favicon,Image(small)),
             (home,Html($"<head><link rel=apple-touch-icon {attributes} href=/apple-touch-icon.png></head>")));
     await Expect(128,(favicon,Missing()),(home,Redirect("https://cdn.example.org/index.html")),
@@ -655,20 +681,64 @@ static class RasterSamples
     public static byte[] TransparentPng(int width,int height) =>
         Png(width,height,8,6,("IDAT",Deflate(new byte[(1+width*4)*height])));
 
+    static byte[] Raster(int width,int height,Func<int,int,uint> pixel,bool png=true)
+    {
+        int prefix = png ? 1 : 0, stride = width*4+prefix;
+        var raw = new byte[height*stride];
+        for (int y=0;y<height;y++)
+            for (int x=0;x<width;x++)
+                WriteUInt32BigEndian(raw.AsSpan(y*stride+prefix+x*4),pixel(x,y));
+        return png ? Png(width,height,8,6,("IDAT",Deflate(raw))) : raw;
+    }
+
+    public static byte[] Padded() => Raster(100,80,(x,y)=>
+        x is >=20 and <52 && y is >=14 and <46 ? 0xf04020ffu : 0);
+
+    static void VerifyFraming()
+    {
+        Pixels(Padded(),36,36,Raster(36,36,(x,y)=>
+            x is >=2 and <34 && y is >=2 and <34 ? 0xf04020ffu : 0,false));
+        foreach (var fill in new Func<int,int,uint>[] {
+            (_,_)=>0xffffffff, (_,_)=>0,
+            (x,y)=>x is >=4 and <28 && y is >=4 and <28 ? 0xffffffff : 0, // Exactly 75%.
+            (x,y)=>x==0 && y==12 ? 1u : x is >=8 and <24 && y is >=8 and <24 ? 0xffffffff : 0
+        })
+            Pixels(Raster(32,32,fill),32,32,Raster(32,32,fill,false));
+
+        // Each 4x4 box mixes opaque red, translucent blue and invisible green/black.
+        foreach (int height in new[] {512,256})
+        {
+            var source = Raster(512,height,(x,y)=>((x+y)%4) switch {
+                0=>0xff0000ff, 1=>0x0000ff80, 2=>0x00ff0000, _=>0
+            });
+            Pixels(source,128,height/4,Raster(128,height/4,(_,_)=>0xaa005560,false));
+        }
+        // Fractional box boundaries split the third source pixel between two outputs.
+        Pixels(Raster(257,1,(x,_)=>x==2 ? 0xffffffff : 0),128,1,
+            Raster(128,1,(x,_)=>x switch { 0=>0xffffff01, 1=>0xffffff7e, _=>0 },false));
+        // A cropped 224px box still came from an HD source and must fit in 128px.
+        var padded = Raster(512,512,(x,y)=>x is >=100 and <300 && y is >=50 and <250 ? 0xffffffff : 0);
+        var icon = SiteIconPng.SanitizeWithDimensions(padded);
+        if (!icon.IsPng || icon.Width!=128 || icon.Height!=128 || icon.Bytes.Length>128*1024)
+            throw new Exception("HD crop must preserve the output limit");
+        Reject(TransparentPng(513,513));
+        Reject(Ico(TransparentPng(512,512)));
+    }
+
+    public static byte[] BlackDib(int side,int bits)
+    {
+        int stride = ((side*bits+31)/32)*4, mask = ((side+31)/32)*4;
+        var dib = new byte[40+side*(stride+mask)];
+        dib[0] = 40;
+        WriteInt32LittleEndian(dib.AsSpan(4),side);
+        WriteInt32LittleEndian(dib.AsSpan(8),2*side);
+        dib[12] = 1;
+        dib[14] = (byte)bits;
+        return dib;
+    }
+
     static void VerifyFrameSelection()
     {
-        static byte[] BlackDib(int side,int bits)
-        {
-            int stride = ((side*bits+31)/32)*4, mask = ((side+31)/32)*4;
-            var dib = new byte[40+side*(stride+mask)];
-            dib[0] = 40;
-            WriteInt32LittleEndian(dib.AsSpan(4),side);
-            WriteInt32LittleEndian(dib.AsSpan(8),2*side);
-            dib[12] = 1;
-            dib[14] = (byte)bits;
-            return dib;
-        }
-
         var small = TransparentPng(16,16);
         var large = TransparentPng(64,64);
         var opaque = new byte[48*48*4];
@@ -763,5 +833,6 @@ static class RasterSamples
         Reject(broken);
         Pixels(Ico(high,[..Dib(32),0]),3,3,masked);
         VerifyFrameSelection();
+        VerifyFraming();
     }
 }

@@ -33,7 +33,7 @@ function save(api, slug) {
   return api.post('save', { op: uuid(), url: `https://b4.example/${slug}` }).then(reply => reply.item)
 }
 
-async function open(t, host) {
+async function open(t, host, sessionToken) {
   let token
   const browser = await openLibrary(host, true, async page => {
     page.on('request', req => {
@@ -42,7 +42,7 @@ async function open(t, host) {
     await page.context().addInitScript(() => {
       window.addEventListener('foltide-scope', event => { window.run = event.detail })
     })
-  })
+  }, { token: sessionToken })
   t.after(browser.close)
   browser.page.setDefaultTimeout(8000)
   return { ...browser, api: () => { assert.ok(token); return connect(host, token) } }
@@ -132,10 +132,7 @@ async function controlledRefresh(t) {
     await source.post('delete', await deleteCommand(source, [items.get(name)]))
   }
   await organize(source, 'pin', [items.get('occupant')])
-  await seed.stop()
-  const host = await startHost(id)
-  t.after(() => host.stop())
-  const browser = await open(t, host)
+  const browser = await open(t, seed, source.token)
   const { page } = browser
   const release = Promise.withResolvers()
   await page.route('**/api/preview-delete', async route => {

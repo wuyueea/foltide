@@ -1,15 +1,56 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { coreTerms, formatMessage, isReservedCollectionName, LocaleProvider, plural,
+  resolveLocale, syncDocumentLanguage, useLocale } from '../../packages/ui/i18n.ts'
 import { startHost } from '../../tools/host.mjs'
 import { openLibrary } from '../../tools/browser.mjs'
+import { seedLegacyCollections } from '../support/legacy-collections.mjs'
 
 const button=(page,name)=>page.getByRole('button',{name,exact:true})
 const item=(page,name)=>page.getByRole('menuitem',{name,exact:true})
 const field=(page,name)=>page.getByRole('textbox',{name,exact:true})
 const active=locator=>locator.evaluate(el=>el===document.activeElement)
 
-async function library(t) {
-  const host=await startHost(crypto.randomUUID(),true)
+test('R2-2a · 跟随首选语言、显式覆盖、文档语言和上下文',()=>{
+  assert.equal(resolveLocale(null,['zh-Hant','en']),'zh-CN')
+  assert.equal(resolveLocale('system',['',' ZH-TW ']),'zh-CN')
+  assert.equal(resolveLocale(undefined,['fr','zh-CN']),'en')
+  assert.equal(resolveLocale('system',[]),'en')
+  assert.equal(resolveLocale('en',['zh-CN']),'en')
+  assert.equal(resolveLocale('zh-CN',['en-US']),'zh-CN')
+  const root={lang:''}
+  function Label() { return coreTerms[useLocale()].allResources }
+  for (const locale of ['zh-CN','en']) {
+    syncDocumentLanguage(locale,root)
+    assert.equal(root.lang,locale)
+    assert.equal(renderToStaticMarkup(createElement(LocaleProvider,{locale},createElement(Label))),
+      locale==='en'?'All Resources':'全部资源')
+  }
+})
+
+test('R2-2a · 双语术语、参数原样插值、英文单复数和保留名',()=>{
+  assert.equal(formatMessage('{name} · {n}/{n} {missing}',{name:'$& {n}',n:0}),'$& {n} · 0/0 {missing}')
+  assert.equal(plural('en',1,'item','items'),'item')
+  for (const n of [0,2]) {
+    assert.equal(plural('en',n,'item','items'),'items')
+    assert.equal(plural('zh-CN',n,'项','items'),'项')
+  }
+  for (const name of ['全部资源','收集箱','已固定','最近收藏','回收站','All Resources','Inbox','Pinned','Recent','Trash',
+    ' INBOX ',' ＴｒＡＳＨ ','ＡＬＬ　ＲＥＳＯＵＲＣＥＳ','Re\u200bcent'])
+    assert.equal(isReservedCollectionName(name),true,name)
+  for (const name of ['首页','未归类','集合','标签','Home','Uncategorized','Collections','Tags','My Inbox','Trash（导入）'])
+    assert.equal(isReservedCollectionName(name),false,name)
+})
+
+async function library(t,legacyNames) {
+  const id=crypto.randomUUID()
+  if (legacyNames) {
+    await (await startHost(id,true)).stop()
+    seedLegacyCollections(id,legacyNames)
+  }
+  const host=await startHost(id,!legacyNames)
   t.after(()=>host.stop())
   const browser=await openLibrary(host,true)
   t.after(()=>browser.close())
@@ -25,6 +66,48 @@ async function capture(page) {
   await button(page,'确认收藏').click()
   return page.locator('main .resource .view')
 }
+
+test('R2-2a · 新建和改名在本地拦截保留名，旧同名集合仍能筛选、改色和改名',async t=>{
+  const page=await library(t,['Inbox','Recent'])
+  const origin=await capture(page)
+  await origin.press('Shift+F10')
+  await item(page,'加入集合').click()
+  await item(page,'Inbox').click()
+  await page.locator('main .membership').getByText('Inbox',{exact:true}).waitFor()
+  await button(page,'Recent').click()
+  await origin.waitFor({state:'hidden'})
+  await button(page,'Inbox').click()
+  await origin.waitFor()
+  const writes=[]
+  page.on('request',request=>{ if (request.url().endsWith('/api/organize')) writes.push(request.postDataJSON()) })
+  const name=field(page,'集合名称')
+  const reject=async value=>{
+    await name.fill(value)
+    await name.press('Enter')
+    await page.getByText('名称已使用，请换一个名称',{exact:true}).waitFor()
+    assert.equal(await name.getAttribute('aria-invalid'),'true')
+    assert.deepEqual(writes,[])
+  }
+  await button(page,'新建集合').click()
+  await reject('最近收藏')
+  await reject('  ＴＲＡＳＨ  ')
+  await page.keyboard.press('Escape')
+  await button(page,'放弃修改').click()
+  const edit=button(page,'编辑集合 Inbox')
+  await edit.press('Enter')
+  await reject('INBOX')
+  await reject('all resources')
+  await name.fill('Inbox')
+  await page.getByRole('radio',{name:'陶橙'}).check()
+  await button(page,'保存修改').click()
+  await button(page,'Inbox').locator('[data-color=orange]').waitFor()
+  await edit.press('Enter')
+  await name.fill('私人资料')
+  await button(page,'保存修改').click()
+  await button(page,'私人资料').locator('[data-color=orange]').waitFor()
+  await origin.waitFor()
+  assert.deepEqual(writes.map(w=>w.name),['Inbox','私人资料'])
+})
 
 async function checkDock(page,name) {
   const dialog=page.getByRole('dialog',{name,exact:true})

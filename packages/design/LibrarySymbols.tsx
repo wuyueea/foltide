@@ -1,5 +1,5 @@
 // Tabler pin, MIT, Paweł Kuna. Ship its notice with the icon.
-import license from './tabler-license.txt?raw'
+import license from '../../licenses/tabler-license.txt?raw'
 
 export function DiagonalPin({size=18,className}: {size?:number,className?:string}) {
   return <svg aria-hidden="true" className={'library-symbol '+(className ?? '')} width={size} height={size}
